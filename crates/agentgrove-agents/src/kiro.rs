@@ -204,6 +204,7 @@ impl AgentProvider for KiroProvider {
         // Prompt is the trailing positional argument.
         cmd.arg(prompt);
         cmd.current_dir(&opts.cwd)
+            .env("PWD", &opts.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

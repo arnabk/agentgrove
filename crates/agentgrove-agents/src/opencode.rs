@@ -192,7 +192,9 @@ impl AgentProvider for OpencodeProvider {
         // unknown flag makes the CLI dump its help to stdout and exit,
         // which looks like a chat that silently never starts), and the
         // `run [<directory>]` positional is ignored in favour of the
-        // spawn cwd — so current_dir is the only lever. opencode binds
+        // spawn cwd — so current_dir is the only lever. It also trusts an
+        // inherited `$PWD` over the real cwd, so `PWD` is overridden too
+        // (else worktree chats run in the backend's dir). opencode binds
         // sessions to a canonicalised project-path hash; keeping the
         // spawn cwd pinned to the worktree keeps resumes scoped.
         // ponytail: resume cwd-rebind relies solely on current_dir;
@@ -211,6 +213,7 @@ impl AgentProvider for OpencodeProvider {
         // dash-prefixed prompt isn't mistaken for a short option.
         cmd.arg("--").arg(prompt);
         cmd.current_dir(&opts.cwd)
+            .env("PWD", &opts.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

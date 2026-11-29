@@ -194,6 +194,7 @@ impl AgentProvider for ClaudeProvider {
         // verbatim regardless of leading dashes.
         cmd.arg("--").arg(prompt);
         cmd.current_dir(&opts.cwd)
+            .env("PWD", &opts.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

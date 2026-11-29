@@ -284,6 +284,7 @@ impl AgentProvider for KimiProvider {
         }
         cmd.arg("--prompt").arg(prompt);
         cmd.current_dir(&opts.cwd)
+            .env("PWD", &opts.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
