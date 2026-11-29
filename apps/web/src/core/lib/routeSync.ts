@@ -181,10 +181,13 @@ export function installRouteSync() {
     }
   }
 
-  // Apply the initial URL once the store is ready.
+  // Apply the initial URL once the store is ready. Untracked + once:
+  // applyUrlToStore reads selectedChatId()/currentScope(), so a tracked
+  // run re-fired on every tab click and re-applied the stale ?chat=,
+  // snapping the user back to the chat they loaded the page on.
   createEffect(() => {
-    if (!state.ready) return;
-    applyUrlToStore();
+    if (!state.ready || untrack(initialUrlApplied)) return;
+    untrack(applyUrlToStore);
     setInitialUrlApplied(true);
   });
 
