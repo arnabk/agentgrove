@@ -12,9 +12,13 @@ import { api } from "@/core/api/client";
 import { declareMemorySource, recordMemoryUsage } from "@/core/lib/memory";
 import { selectedFilePath } from "@/core/stores/app";
 import Markdown from "@/ui/Markdown";
+import DocxView from "@/ui/DocxView";
 
 const isMarkdown = (p: string | null) => !!p && /\.(md|markdown|mdx)$/i.test(p);
 const isPdf = (p: string | null) => !!p && /\.pdf$/i.test(p);
+const isDocx = (p: string | null) => !!p && /\.docx$/i.test(p);
+/** Binary documents shown by a viewer, never loaded as text. */
+const isViewerOnly = (p: string | null) => isPdf(p) || isDocx(p);
 /** Remembered Preview/Edit choice for markdown files (default: preview). */
 const MD_MODE_KEY = "ag-md-mode";
 
@@ -184,8 +188,8 @@ export default function EditorPane() {
       await flush();
     }
     setLoadErr(null);
-    if (isPdf(p)) {
-      // Binary: shown by the browser's PDF viewer, never loaded into
+    if (isViewerOnly(p)) {
+      // Binary: shown by a document viewer, never loaded into
       // the text buffer. bufferPath stays null and the buffer is read-
       // only, so autosave can't write decoded text over the file.
       loading = true;
@@ -331,7 +335,7 @@ export default function EditorPane() {
             </button>
           </div>
         </Show>
-        <Show when={openPath() && !isPdf(openPath())}>
+        <Show when={openPath() && !isViewerOnly(openPath())}>
           <span
             class="ag-chip text-[11px]"
             classList={{
@@ -374,6 +378,9 @@ export default function EditorPane() {
             src={api.pdfRawUrl(openPath()!)}
             data-testid="editor-pdf-view"
           />
+        </Show>
+        <Show when={isDocx(openPath())}>
+          <DocxView path={openPath()!} />
         </Show>
         <Show when={showPreview()}>
           <div class="absolute inset-0 overflow-auto bg-bg" data-testid="editor-md-view">

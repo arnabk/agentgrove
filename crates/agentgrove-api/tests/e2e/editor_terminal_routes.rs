@@ -64,6 +64,17 @@ async fn editor_raw_serves_pdf_bytes_and_refuses_other_files() {
     assert_eq!(r.headers()["cross-origin-embedder-policy"], "require-corp");
     assert_eq!(r.bytes().await.unwrap().as_ref(), bytes);
 
+    // DOCX: served for the FE's in-browser converter.
+    let docx = dir.path().join("spec.docx");
+    std::fs::write(&docx, b"PK\x03\x04docx").unwrap();
+    let r = h.get_auth(&raw(&docx)).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(
+        r.headers()["content-type"],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    assert_eq!(r.bytes().await.unwrap().as_ref(), b"PK\x03\x04docx");
+
     // Anything else is refused, so this isn't a generic file download.
     let r = h.get_auth(&raw(&txt)).send().await.unwrap();
     assert_eq!(r.status(), 400);

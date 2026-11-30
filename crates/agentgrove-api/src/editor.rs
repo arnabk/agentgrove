@@ -94,9 +94,9 @@ pub async fn read(
     }))
 }
 
-/// `GET /api/editor/raw?path=<abs>` — raw bytes of a PDF, so the FE can
-/// hand it to the browser's built-in PDF viewer. Limited to `.pdf` so
-/// this can't be used to fetch arbitrary binaries as a download.
+/// `GET /api/editor/raw?path=<abs>` — raw bytes of a PDF (shown by the
+/// browser's built-in viewer) or a DOCX (converted to HTML in the FE).
+/// Limited to those extensions so this can't fetch arbitrary binaries.
 pub async fn raw(
     Query(q): Query<ReadQuery>,
 ) -> Result<impl axum::response::IntoResponse, (StatusCode, String)> {
@@ -105,16 +105,20 @@ pub async fn raw(
     if !path.is_absolute() {
         return Err((StatusCode::BAD_REQUEST, "path must be absolute".into()));
     }
-    let is_pdf = path
+    let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-    if !is_pdf {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "only .pdf files are served raw".into(),
-        ));
-    }
+        .map(str::to_ascii_lowercase);
+    let content_type = match ext.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "only .pdf and .docx files are served raw".into(),
+            ))
+        }
+    };
     let bytes = fs::read(&path).await.map_err(|e| {
         (
             StatusCode::NOT_FOUND,
@@ -134,7 +138,7 @@ pub async fn raw(
     let disposition = format!("inline; filename=\"{name}\"");
     Ok((
         [
-            (header::CONTENT_TYPE, "application/pdf".to_string()),
+            (header::CONTENT_TYPE, content_type.to_string()),
             (header::CONTENT_DISPOSITION, disposition),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             // The dev UI runs cross-origin-isolated (COEP require-corp, see

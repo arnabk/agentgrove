@@ -833,6 +833,17 @@ export const api = {
   uploadRawUrl: (id: string) => `${baseUrl()}/api/uploads/${encodeURIComponent(id)}/raw`,
   /** Raw PDF bytes for the browser's built-in viewer (iframe src). */
   pdfRawUrl: (path: string) => `${baseUrl()}/api/editor/raw?path=${encodeURIComponent(path)}`,
+  /** Raw DOCX bytes, converted to HTML in the browser for viewing. */
+  async docxBytes(path: string): Promise<ArrayBuffer> {
+    const init: RequestInit = authEnabled ? { credentials: "include" } : {};
+    const res = await fetch(api.pdfRawUrl(path), init);
+    if (res.status === 401) {
+      redirectToLogin();
+      throw new ApiError(401, "unauthenticated");
+    }
+    if (!res.ok) throw new ApiError(res.status, `${res.status} ${await res.text()}`);
+    return res.arrayBuffer();
+  },
   // Queue
   getQueue: (chatId: string) => req<QueueState>(`/api/chats/${encodeURIComponent(chatId)}/queue`),
   enqueue: (chatId: string, body: string) =>
