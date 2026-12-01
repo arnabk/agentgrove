@@ -240,6 +240,28 @@ export function isScopeCompleted(projectId: string, worktreeId: string | null): 
   return completedScopes().has(makeKey(projectId, worktreeId));
 }
 
+/** Event-driven PR/drift refresh bus.
+ *
+ *  The LeftRail's drift + PR/merge chips otherwise refresh only on a
+ *  slow interval, so a PR opened during a chat turn (or a merge done
+ *  elsewhere) could take up to a full poll interval to show up or clear.
+ *  Any part of the app that knows a worktree's remote state just changed
+ *  — most importantly the active-chats poll in App.tsx when a chat turn
+ *  finishes in that worktree — calls `requestDriftRefresh(worktreeId)`.
+ *  LeftRail subscribes to `driftRefreshSignal` and re-fetches that one
+ *  worktree's remote status immediately. The monotonic `seq` guarantees
+ *  the subscriber's effect re-runs even when the same worktree id is
+ *  requested twice in a row. */
+export const [driftRefreshSignal, setDriftRefreshSignal] = createSignal<{
+  worktreeId: string;
+  seq: number;
+} | null>(null);
+let driftRefreshSeq = 0;
+export function requestDriftRefresh(worktreeId: string) {
+  driftRefreshSeq += 1;
+  setDriftRefreshSignal({ worktreeId, seq: driftRefreshSeq });
+}
+
 /** Transient, dismissable navigation error (e.g. the user used the
  *  browser back button to land on a project/worktree that no longer
  *  exists). Rendered as a toast in App.tsx; cleared on dismiss or the

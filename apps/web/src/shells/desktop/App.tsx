@@ -49,6 +49,7 @@ import {
   latestVersion,
   markScopeCompleted,
   clearScopeCompleted,
+  requestDriftRefresh,
   routeError,
   scheduleGlobalLayoutWrite,
   selectedChatId,
@@ -287,12 +288,22 @@ export default function App() {
         if (!firstActivePoll) {
           const active = selectedChatId();
           for (const id of prevActiveChatIds) {
-            if (chatIds.has(id) || id === active) continue;
+            if (chatIds.has(id)) continue; // still running — not finished
+            // A turn just finished in this chat. Refresh that worktree's
+            // PR/drift chips right away so a PR opened during the turn
+            // appears (and a merge done in it clears) within seconds
+            // instead of waiting for the slow drift poll. Done even for
+            // the currently-viewed chat — that's the worktree the user is
+            // most likely looking at after asking the agent to open a PR.
+            const scope = activeChatScopes.get(id);
+            if (scope?.worktreeId) requestDriftRefresh(scope.worktreeId);
+            // The toast + attention dot are for chats the user ISN'T
+            // currently looking at, so skip the active one here.
+            if (id === active) continue;
             const tab = findChatTab(id);
             // Scope captured while the chat was still active (this poll's
             // rows no longer include it). Needed so "Go to chat" can
             // switch to the chat's own project/worktree.
-            const scope = activeChatScopes.get(id);
             // Light a steady attention dot on the finished chat's scope
             // in the left rail so the user knows where to return, even
             // after the toast auto-dismisses. No-op if it's the focused

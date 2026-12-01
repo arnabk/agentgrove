@@ -22,6 +22,7 @@ import {
   addTerminalTab,
   currentScopeKey,
   currentWorktreeId,
+  driftRefreshSignal,
   isScopeWorking,
   isScopeCompleted,
   refreshProjects,
@@ -262,7 +263,15 @@ export default function LeftRail() {
   // Quick check via `git ls-remote` is cheap (no object download) so
   // we can poll more frequently than a full fetch.
   const DRIFT_POLL_MS = 60 * 1000;
+  // Worktrees whose PR we just merged and are reconciling with the
+  // forge. While a worktree is in this set, routine drift fetches skip
+  // it so the slow background poll can't re-reveal a just-merged PR
+  // chip before the forge reports the PR as merged/closed (gh/glab can
+  // lag a second or two, and `gh pr merge --auto` queues the merge).
+  // `reconcileAfterMerge` owns the store writes for these worktrees.
+  const [reconcilingWts, setReconcilingWts] = createSignal<Set<string>>(new Set());
   function fetchDrift(worktreeId: string) {
+    if (reconcilingWts().has(worktreeId)) return;
     void api
       .worktreeRemoteStatus(worktreeId)
       .then((rs) =>
@@ -273,6 +282,57 @@ export default function LeftRail() {
         ),
       )
       .catch(() => {});
+  }
+
+  // After a merge is requested, poll the forge until the PR is no
+  // longer open (merged/closed) and only then commit the cleared
+  // status, so the PR/merge chip disappears and STAYS gone instead of
+  // flickering back on the next poll. If the PR is still open after the
+  // window (e.g. `gh pr merge --auto` is queued behind required CI),
+  // fall back to the truthful current state rather than hiding it
+  // forever. Works for both gh and glab — it keys off the PR's state,
+  // not the forge.
+  async function reconcileAfterMerge(worktreeId: string) {
+    setReconcilingWts((s) => new Set(s).add(worktreeId));
+    const deadline = Date.now() + 30_000;
+    try {
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 2000));
+        try {
+          const rs = await api.worktreeRemoteStatus(worktreeId);
+          const pr = rs.pr;
+          const stillOpen = pr && (pr.state === "open" || pr.state === "opened");
+          if (!stillOpen) {
+            setRemoteStatusStore(
+              produce((s) => {
+                s[worktreeId] = rs;
+              }),
+            );
+            return;
+          }
+        } catch {
+          // transient; keep waiting
+        }
+      }
+      // Timed out with the PR still open (likely a queued auto-merge).
+      // Surface the real state so we never hide a genuinely open PR.
+      try {
+        const rs = await api.worktreeRemoteStatus(worktreeId);
+        setRemoteStatusStore(
+          produce((s) => {
+            s[worktreeId] = rs;
+          }),
+        );
+      } catch {
+        /* leave last known state */
+      }
+    } finally {
+      setReconcilingWts((s) => {
+        const next = new Set(s);
+        next.delete(worktreeId);
+        return next;
+      });
+    }
   }
   // Poll drift + PR status for every expanded project's worktrees.
   //
@@ -321,6 +381,19 @@ export default function LeftRail() {
       void state.worktrees[p.id];
     }
     pollAllDrift();
+  });
+
+  // Event-driven refresh: when something elsewhere in the app reports a
+  // worktree's remote state just changed — most importantly a chat turn
+  // finishing in that worktree (App.tsx calls `requestDriftRefresh`) —
+  // re-fetch that one worktree at once. This is what makes a PR opened
+  // by the agent during a chat show up within a couple of seconds
+  // instead of up to a full `DRIFT_POLL_MS`. The `seq` in the signal
+  // ensures this re-runs even for the same worktree id twice in a row.
+  createEffect(() => {
+    const req = driftRefreshSignal();
+    if (!req) return;
+    fetchDrift(req.worktreeId);
   });
 
   async function deleteWorktree(projectId: string, wtId: string, ev: MouseEvent) {
@@ -1196,12 +1269,19 @@ export default function LeftRail() {
                                                 title: "Merge queued",
                                                 message: `${label} #${pr.number} — merging once checks pass.`,
                                               });
+                                              // Optimistically hide the PR/merge chip, then
+                                              // reconcile with the forge until the PR is
+                                              // actually merged/closed. A plain fetchDrift here
+                                              // would re-reveal the chip because gh/glab can
+                                              // take a moment to report the merge (and --auto
+                                              // queues it) — the reported bug where the icon
+                                              // "comes back" right after clicking Merge.
                                               setRemoteStatusStore(
                                                 produce((s) => {
                                                   if (s[w.id]?.pr) s[w.id]!.pr = null as never;
                                                 }),
                                               );
-                                              fetchDrift(w.id);
+                                              void reconcileAfterMerge(w.id);
                                             } catch (e) {
                                               const msg =
                                                 e instanceof Error ? e.message : String(e);
