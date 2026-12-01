@@ -264,74 +264,85 @@ export default function LeftRail() {
   // we can poll more frequently than a full fetch.
   const DRIFT_POLL_MS = 60 * 1000;
   // Worktrees whose PR we just merged and are reconciling with the
-  // forge. While a worktree is in this set, routine drift fetches skip
-  // it so the slow background poll can't re-reveal a just-merged PR
-  // chip before the forge reports the PR as merged/closed (gh/glab can
-  // lag a second or two, and `gh pr merge --auto` queues the merge).
-  // `reconcileAfterMerge` owns the store writes for these worktrees.
+  // forge. While a worktree is in this set its PR chip stays hidden:
+  // the forge can keep reporting the PR as open for a moment after the
+  // merge call returns (and `gh pr merge --auto` queues the merge
+  // behind required checks), which is what made the chip flicker
+  // straight back after a click.
+  //
+  // Only the `pr` field is suppressed. Drift counters, the tracking
+  // branch and the forge hint keep updating normally, so the rest of
+  // the row never goes stale while a merge settles — and an
+  // event-driven refresh that lands mid-reconcile still does useful
+  // work instead of being dropped.
   const [reconcilingWts, setReconcilingWts] = createSignal<Set<string>>(new Set());
+  function commitRemoteStatus(worktreeId: string, rs: WorktreeRemoteStatus) {
+    // Untracked: this runs from promise callbacks owned by effects, so a
+    // tracked read would subscribe those effects to the reconcile set.
+    const hidePr = untrack(() => reconcilingWts().has(worktreeId));
+    setRemoteStatusStore(
+      produce((s) => {
+        s[worktreeId] = hidePr ? { ...rs, pr: null } : rs;
+      }),
+    );
+  }
   function fetchDrift(worktreeId: string) {
-    if (reconcilingWts().has(worktreeId)) return;
     void api
       .worktreeRemoteStatus(worktreeId)
-      .then((rs) =>
-        setRemoteStatusStore(
-          produce((s) => {
-            s[worktreeId] = rs;
-          }),
-        ),
-      )
+      .then((rs) => commitRemoteStatus(worktreeId, rs))
       .catch(() => {});
   }
 
   // After a merge is requested, poll the forge until the PR is no
-  // longer open (merged/closed) and only then commit the cleared
-  // status, so the PR/merge chip disappears and STAYS gone instead of
-  // flickering back on the next poll. If the PR is still open after the
-  // window (e.g. `gh pr merge --auto` is queued behind required CI),
-  // fall back to the truthful current state rather than hiding it
-  // forever. Works for both gh and glab — it keys off the PR's state,
-  // not the forge.
+  // longer open and only then commit the cleared status, so the
+  // PR/merge chip disappears and STAYS gone instead of flickering back
+  // on the next poll. Each tick still commits the fresh drift fields
+  // (with the PR hidden), so the row stays live while we wait. If the
+  // PR is genuinely still open when the window closes (e.g. `gh pr
+  // merge --auto` is queued behind required CI), the truthful state is
+  // restored rather than hidden forever. Works for both gh and glab —
+  // it keys off the PR's state, not the forge.
   async function reconcileAfterMerge(worktreeId: string) {
     setReconcilingWts((s) => new Set(s).add(worktreeId));
-    const deadline = Date.now() + 30_000;
-    try {
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 2000));
-        try {
-          const rs = await api.worktreeRemoteStatus(worktreeId);
-          const pr = rs.pr;
-          const stillOpen = pr && (pr.state === "open" || pr.state === "opened");
-          if (!stillOpen) {
-            setRemoteStatusStore(
-              produce((s) => {
-                s[worktreeId] = rs;
-              }),
-            );
-            return;
-          }
-        } catch {
-          // transient; keep waiting
-        }
-      }
-      // Timed out with the PR still open (likely a queued auto-merge).
-      // Surface the real state so we never hide a genuinely open PR.
-      try {
-        const rs = await api.worktreeRemoteStatus(worktreeId);
-        setRemoteStatusStore(
-          produce((s) => {
-            s[worktreeId] = rs;
-          }),
-        );
-      } catch {
-        /* leave last known state */
-      }
-    } finally {
+    const stopReconciling = () =>
       setReconcilingWts((s) => {
+        if (!s.has(worktreeId)) return s;
         const next = new Set(s);
         next.delete(worktreeId);
         return next;
       });
+    const deadline = Date.now() + 30_000;
+    try {
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 2000));
+        let rs: WorktreeRemoteStatus;
+        try {
+          rs = await api.worktreeRemoteStatus(worktreeId);
+        } catch {
+          continue; // transient; the deadline still bounds the wait
+        }
+        const pr = rs.pr;
+        const stillOpen = pr && (pr.state === "open" || pr.state === "opened");
+        if (!stillOpen) {
+          // Merge is reflected on the forge. Drop the guard first so the
+          // real (merged/absent) PR state is what gets committed.
+          stopReconciling();
+          commitRemoteStatus(worktreeId, rs);
+          return;
+        }
+        // Still open: refresh drift/tracking, keep the PR chip hidden.
+        commitRemoteStatus(worktreeId, rs);
+      }
+      // Window closed with the PR still open. Surface the real state so
+      // we never hide a genuinely open PR.
+      stopReconciling();
+      try {
+        commitRemoteStatus(worktreeId, await api.worktreeRemoteStatus(worktreeId));
+      } catch {
+        /* leave last known state */
+      }
+    } finally {
+      stopReconciling();
     }
   }
   // Poll drift + PR status for every expanded project's worktrees.
