@@ -775,6 +775,7 @@ export const api = {
     id: string,
     patch: {
       title?: string;
+      provider?: string;
       model?: string;
       effort?: string | null;
     },

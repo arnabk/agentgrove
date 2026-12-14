@@ -1,6 +1,7 @@
-import { For, Show, createSignal, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
 import { api, type ChatView, type SlashCommand } from "@/core/api/client";
-import Select from "@/ui/Select";
+import { state } from "@/core/stores/app";
+import Select, { type SelectOption } from "@/ui/Select";
 
 /** Per-chat configuration dialog: model, effort, slash-commands.
  *  Mounted from inside ChatPane when the user clicks the provider
@@ -28,11 +29,85 @@ const EFFORT_LEVELS = [
 ];
 
 export default function ChatSettingsDialog(props: Props) {
+  const [provider, setProvider] = createSignal(props.chat.provider);
   const [model, setModel] = createSignal(props.chat.model);
   const [effort, setEffort] = createSignal(props.chat.effort ?? "");
   const [commands, setCommands] = createSignal<SlashCommand[]>([]);
   const [busy, setBusy] = createSignal(false);
   const [err, setErr] = createSignal<string | null>(null);
+
+  // Keep the edit controls in sync with the chat's SAVED state. A save
+  // round-trips through the BE and the parent then updates props.chat;
+  // without this, the local signals (seeded once at creation) keep
+  // showing the pre-save value, so the controls appear to "revert" to
+  // the old provider/model right after Save even though persistence
+  // succeeded (reopening the dialog — a fresh instance — showed the new
+  // value).
+  //
+  // Re-seed provider+model whenever the SAVED provider/model change
+  // (after a Save) or the chat is switched (id changes). Deliberately
+  // does NOT track effort, so auto-saving effort below can't reset an
+  // in-progress, unsaved provider/model pick.
+  createEffect(() => {
+    void props.chat.id;
+    setProvider(props.chat.provider);
+    setModel(props.chat.model);
+  });
+
+  // Effort auto-saves on change (saveEffort); mirror the saved value so
+  // a chat switch or external update is reflected in the control.
+  createEffect(() => {
+    setEffort(props.chat.effort ?? "");
+  });
+
+  // User-selectable providers: hide the test-only `fake` provider
+  // (same policy as the new-chat dialog) and show installed ones
+  // first. The current chat's provider is always included even if it
+  // somehow isn't in the live list, so the picker never strands the
+  // user on a blank value.
+  const providerList = createMemo(() => {
+    const list = state.providers.filter((p) => p.id !== "fake" || p.id === props.chat.provider);
+    return [...list].sort((a, b) => Number(b.available) - Number(a.available));
+  });
+
+  const activeProvider = () => providerList().find((p) => p.id === provider());
+
+  // Curated model list for the currently-picked provider, mirroring
+  // the composer's dropdown so switching provider immediately surfaces
+  // that agent's models instead of an opaque text box. The current
+  // model is always included even if it isn't in the curated set (a
+  // custom/legacy id) so the Select never renders a blank trigger.
+  const modelOptions = createMemo<SelectOption[]>(() => {
+    const p = activeProvider();
+    const list = [...(p?.models ?? [])];
+    const cur = model().trim();
+    if (cur && !list.includes(cur)) list.push(cur);
+    return list.map((m) => ({ value: m, label: m }));
+  });
+
+  const providerOptions = (): SelectOption[] =>
+    providerList().map((p) => {
+      const opt: SelectOption = {
+        value: p.id,
+        label: p.available ? p.label : `${p.label} (not installed)`,
+      };
+      const hint = p.available ? (p.version ? `v${p.version}` : undefined) : "missing CLI";
+      if (hint) opt.hint = hint;
+      return opt;
+    });
+
+  const providerChanged = () => provider() !== props.chat.provider;
+
+  // When the user picks a different provider, snap the model to that
+  // provider's default — the previous alias (e.g. Claude's `sonnet`)
+  // usually isn't valid for a different agent CLI. The two are then
+  // saved together so the BE clears the stale session atomically.
+  function onPickProvider(id: string) {
+    setProvider(id);
+    const p = providerList().find((x) => x.id === id);
+    if (p) setModel(id === props.chat.provider ? props.chat.model : p.default_model);
+    setErr(null);
+  }
 
   onMount(() => {
     void (async () => {
@@ -55,10 +130,20 @@ export default function ChatSettingsDialog(props: Props) {
       setErr("Model cannot be empty.");
       return;
     }
+    // Block a switch to a provider whose CLI isn't installed — the
+    // next turn would just error out. Unchanged provider is always
+    // fine (we're only touching the model).
+    const ap = activeProvider();
+    if (providerChanged() && ap && !ap.available) {
+      setErr(`${ap.label} CLI is not installed. See ${ap.install_hint}`);
+      return;
+    }
     setBusy(true);
     setErr(null);
     try {
-      const updated = await api.updateChat(props.chat.id, { model: trimmed });
+      const patch: { provider?: string; model: string } = { model: trimmed };
+      if (providerChanged()) patch.provider = provider();
+      const updated = await api.updateChat(props.chat.id, patch);
       props.onUpdated(updated);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -98,8 +183,9 @@ export default function ChatSettingsDialog(props: Props) {
           <div>
             <h3 class="text-[14px] font-semibold tracking-tight">Chat settings</h3>
             <p class="text-[11.5px] text-fg-subtle">
-              Provider: <span class="font-mono">{props.chat.provider}</span> · session is preserved
-              across edits except when the model changes (resume tokens are model-specific).
+              Switch the agent or model for upcoming turns. Changing the provider or model starts a
+              fresh session (resume tokens are provider- and model-specific); recent context is
+              replayed into the next turn so the conversation continues.
             </p>
           </div>
           <button
@@ -115,11 +201,54 @@ export default function ChatSettingsDialog(props: Props) {
 
         <div class="px-5 py-4 space-y-5 overflow-y-auto">
           <div>
+            <label class="block text-[12.5px] font-medium text-fg mb-1">Provider</label>
+            <p class="text-[11.5px] text-fg-subtle mb-2">
+              The agent CLI AgentGrove launches for this chat. Switching it resets the model to the
+              new provider's default.
+            </p>
+            <Select
+              value={provider()}
+              options={providerOptions()}
+              onChange={onPickProvider}
+              disabled={busy()}
+              ariaLabel="Provider"
+              testId="chat-settings-provider"
+            />
+            <Show when={providerChanged() && activeProvider() && !activeProvider()!.available}>
+              <p class="mt-1.5 text-[11.5px] text-fg-subtle">
+                {activeProvider()!.label} isn't installed. See{" "}
+                <a
+                  class="underline hover:text-accent"
+                  href={activeProvider()!.install_hint}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  install instructions
+                </a>
+                .
+              </p>
+            </Show>
+          </div>
+
+          <div>
             <label class="block text-[12.5px] font-medium text-fg mb-1">Model</label>
             <p class="text-[11.5px] text-fg-subtle mb-2">
-              Provider alias (e.g. <code class="font-mono">sonnet</code>,{" "}
-              <code class="font-mono">opus</code>) or a full model id.
+              Pick one of the provider's models below, or type a provider alias (e.g.{" "}
+              <code class="font-mono">sonnet</code>, <code class="font-mono">opus</code>) or full
+              model id.
             </p>
+            <Show when={modelOptions().length > 0}>
+              <div class="mb-2">
+                <Select
+                  value={model()}
+                  options={modelOptions()}
+                  onChange={(v) => setModel(v)}
+                  disabled={busy()}
+                  ariaLabel="Model"
+                  testId="chat-settings-model-select"
+                />
+              </div>
+            </Show>
             <div class="flex gap-2">
               <input
                 class="ag-input font-mono flex-1"
@@ -137,7 +266,11 @@ export default function ChatSettingsDialog(props: Props) {
               <button
                 class="ag-btn ag-btn-primary"
                 onClick={() => void saveModel()}
-                disabled={busy() || model().trim() === props.chat.model}
+                disabled={
+                  busy() ||
+                  (!providerChanged() && model().trim() === props.chat.model) ||
+                  model().trim() === ""
+                }
                 data-testid="chat-settings-save-model"
               >
                 Save

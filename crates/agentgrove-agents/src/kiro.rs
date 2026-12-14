@@ -2,7 +2,8 @@
 //!
 //! Spawns `kiro-cli chat --no-interactive --output-format stream-json
 //! [--model <id>] [--effort <level>] [--resume-id <id>]
-//! [-a | --trust-tools=] <prompt>`. The CLI streams newline-delimited
+//! [-a | --trust-tools=]` and writes the prompt to the child's stdin.
+//! The CLI streams newline-delimited
 //! ACP events; we translate the shapes we care about into
 //! [`AgentEvent`]s and drop the rest.
 //!
@@ -15,10 +16,12 @@
 //!
 //! One JSON object per line, keyed by `type`:
 //! - `runStarted` — ignored (protocol banner).
-//! - `metadata` → carries `data.sessionId`. The first one maps to
-//!   [`AgentEvent::SessionStart`] (used for resume); later ones carry
-//!   usage/metering and are otherwise ignored.
-//! - `sessionUpdate` with `data.update.sessionUpdate`:
+//! - `metadata` → carries `data.sessionId` (v2 engines). The first one
+//!   maps to [`AgentEvent::SessionStart`] (used for resume); later ones
+//!   carry usage/metering and are otherwise ignored.
+//! - `sessionUpdate` → `data.sessionId` announces [`AgentEvent::SessionStart`]
+//!   on the first envelope (v3 engines), and `data.update.sessionUpdate`
+//!   carries the payload:
 //!   - `agent_message_chunk` → [`AgentEvent::Token`] (streamed per
 //!     chunk via `content.text`).
 //!   - `agent_thought_chunk` → [`AgentEvent::Thinking`].
@@ -32,9 +35,9 @@
 //!
 //! ## Session resume
 //!
-//! `kiro-cli chat --resume-id <uuid> <prompt>` replays a prior
-//! conversation. We pass the id captured from the previous turn's
-//! first `metadata.sessionId`.
+//! `kiro-cli chat --resume-id <uuid>` (prompt on stdin) replays a
+//! prior conversation. We pass the id captured from the previous
+//! turn's first `metadata.sessionId`.
 //!
 //! ## Tool approval
 //!
@@ -50,7 +53,7 @@ use crate::{
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
@@ -201,11 +204,17 @@ impl AgentProvider for KiroProvider {
         if let Some(session) = opts.resume_session_id.as_deref().filter(|s| !s.is_empty()) {
             cmd.arg("--resume-id").arg(session);
         }
-        // Prompt is the trailing positional argument.
-        cmd.arg(prompt);
+        // The prompt is written to stdin after spawn (see feed below),
+        // not passed as the trailing positional argument. `kiro-cli
+        // chat --no-interactive` reads the prompt from piped stdin. A
+        // long carried-context prompt (e.g. recent history replayed
+        // after a mid-chat provider/model switch clears the session)
+        // can exceed the OS argument-length limit and make `execve`
+        // fail with E2BIG ("Argument list too long"); stdin has no
+        // such limit.
         cmd.current_dir(&opts.cwd)
             .env("PWD", &opts.cwd)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -221,6 +230,21 @@ impl AgentProvider for KiroProvider {
             provider: "Kiro".into(),
             source,
         })?;
+
+        // Feed the prompt over stdin, then close it so the CLI sees
+        // EOF and starts the turn. Writing from a background task keeps
+        // a prompt larger than the pipe buffer from deadlocking against
+        // our own stdout reader below.
+        if let Some(mut stdin) = child.stdin.take() {
+            let prompt_bytes = prompt.to_owned().into_bytes();
+            tokio::spawn(async move {
+                if let Err(error) = stdin.write_all(&prompt_bytes).await {
+                    warn!(%error, "failed writing prompt to kiro-cli stdin");
+                }
+                // Drop closes the pipe → EOF for the child.
+                let _ = stdin.shutdown().await;
+            });
+        }
 
         let stdout = child
             .stdout
@@ -320,8 +344,10 @@ impl AgentProvider for KiroProvider {
 
 /// Translate one `--output-format stream-json` line into zero or more
 /// [`AgentEvent`]s. `session_announced` tracks whether we've already
-/// emitted [`AgentEvent::SessionStart`] (only the first `metadata`
-/// line's `sessionId` should). See the module docs for the vocabulary.
+/// emitted [`AgentEvent::SessionStart`]. The session id arrives either
+/// on a `metadata` line (v2 engines) or as `data.sessionId` on the
+/// first `sessionUpdate` envelope (v3 engines); only the first one
+/// seen announces. See the module docs for the vocabulary.
 fn translate(v: &serde_json::Value, session_announced: &mut bool) -> Vec<AgentEvent> {
     let Some(ty) = v.get("type").and_then(|x| x.as_str()) else {
         return vec![];
@@ -341,7 +367,26 @@ fn translate(v: &serde_json::Value, session_announced: &mut bool) -> Vec<AgentEv
                 })
                 .unwrap_or_default()
         }
-        "sessionUpdate" => translate_session_update(v.pointer("/data/update")),
+        "sessionUpdate" => {
+            let mut out = Vec::new();
+            // v3 engines (kiro-cli 3.x) don't emit a standalone
+            // `metadata` line; instead every `sessionUpdate` envelope
+            // carries the session id as a sibling of `update`
+            // (`data.sessionId`). Capture the first one as
+            // SessionStart so the chat persists a session and can
+            // resume — otherwise it would replay full context every
+            // turn (and eventually overflow the prompt).
+            if !*session_announced {
+                if let Some(id) = v.pointer("/data/sessionId").and_then(|x| x.as_str()) {
+                    *session_announced = true;
+                    out.push(AgentEvent::SessionStart {
+                        session_id: id.to_string(),
+                    });
+                }
+            }
+            out.extend(translate_session_update(v.pointer("/data/update")));
+            out
+        }
         "runFinished" => {
             let result = v
                 .pointer("/data/finalText")
@@ -453,6 +498,45 @@ mod tests {
         // Subsequent metadata lines don't re-announce.
         let again = json!({"type":"metadata","data":{"sessionId":"abc-123","turnDurationMs":10}});
         assert!(translate(&again, &mut announced).is_empty());
+    }
+
+    #[test]
+    fn first_session_update_session_id_becomes_session_start_once() {
+        // v3 engines carry the session id on the sessionUpdate envelope
+        // (data.sessionId) with no standalone `metadata` line. The first
+        // one must announce SessionStart (so the chat can resume) while
+        // still translating the inner update, and must not re-announce.
+        let mut announced = false;
+        let line = json!({
+            "type":"sessionUpdate",
+            "data":{"sessionId":"sess_v3","update":{
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":"pong"}
+            }}
+        });
+        assert_eq!(
+            translate(&line, &mut announced),
+            vec![
+                AgentEvent::SessionStart {
+                    session_id: "sess_v3".into()
+                },
+                AgentEvent::Token {
+                    text: "pong".into()
+                }
+            ]
+        );
+        // A later sessionUpdate with the same id doesn't re-announce.
+        let next = json!({
+            "type":"sessionUpdate",
+            "data":{"sessionId":"sess_v3","update":{
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":"!"}
+            }}
+        });
+        assert_eq!(
+            translate(&next, &mut announced),
+            vec![AgentEvent::Token { text: "!".into() }]
+        );
     }
 
     #[test]

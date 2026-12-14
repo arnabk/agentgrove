@@ -22,7 +22,7 @@ use crate::{
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
@@ -159,14 +159,11 @@ impl AgentProvider for ClaudeProvider {
 
         let model = opts.model.as_deref().unwrap_or(DEFAULT_MODEL);
         let mut cmd = Command::new(&path);
-        // Build every option flag first; the prompt itself is passed
-        // as the positional `[prompt]` argument AFTER a `--`
-        // separator. Without `--` the CLI's option parser will
-        // happily consume a markdown bullet-list prompt like
-        // `- one\n- two` as if `-` were a short flag and bail with
-        // `unknown option`. `--print` selects non-interactive mode
-        // (equivalent to the `-p` short flag) without burning the
-        // `-p` token on the prompt itself.
+        // `--print` selects non-interactive mode (equivalent to the
+        // `-p` short flag). The prompt itself is fed over stdin (see
+        // below) rather than as a positional argument, so there is no
+        // leading-dash / `--` separator concern and, crucially, no OS
+        // `ARG_MAX` ceiling on the prompt size.
         cmd.arg("--print")
             .arg("--output-format")
             .arg("stream-json")
@@ -185,17 +182,20 @@ impl AgentProvider for ClaudeProvider {
         if opts.auto_approve_tools {
             // Bypass every permission prompt. The CLI normally
             // expects a TTY for these dialogs; AgentGrove doesn't
-            // give it one (we drive stdin closed), so without this
-            // the agent would block forever the first time it tried
-            // to run a Bash / Write / Edit tool.
+            // give it one, so without this the agent would block
+            // forever the first time it tried to run a Bash / Write
+            // / Edit tool.
             cmd.arg("--dangerously-skip-permissions");
         }
-        // `--` ends flag parsing; the prompt that follows is taken
-        // verbatim regardless of leading dashes.
-        cmd.arg("--").arg(prompt);
+        // The prompt is written to stdin after spawn (see feed below),
+        // not passed on the command line. A long carried-context prompt
+        // (e.g. recent history replayed after a mid-chat provider/model
+        // switch clears the session) can exceed the OS argument-length
+        // limit and make `execve` fail with E2BIG ("Argument list too
+        // long"); stdin has no such limit.
         cmd.current_dir(&opts.cwd)
             .env("PWD", &opts.cwd)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -211,6 +211,21 @@ impl AgentProvider for ClaudeProvider {
             provider: "Claude".into(),
             source,
         })?;
+
+        // Feed the prompt over stdin, then close it so the CLI sees
+        // EOF and starts the turn. Writing from a background task keeps
+        // a prompt larger than the pipe buffer from deadlocking against
+        // our own stdout reader below.
+        if let Some(mut stdin) = child.stdin.take() {
+            let prompt_bytes = prompt.to_owned().into_bytes();
+            tokio::spawn(async move {
+                if let Err(error) = stdin.write_all(&prompt_bytes).await {
+                    warn!(%error, "failed writing prompt to claude stdin");
+                }
+                // Drop closes the pipe → EOF for the child.
+                let _ = stdin.shutdown().await;
+            });
+        }
 
         // Drive stdout in a background task: parse one JSON object per
         // line, translate to AgentEvent, push to channel.

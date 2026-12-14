@@ -208,26 +208,32 @@ impl ChatRepo {
         &self,
         id: &str,
         title: Option<&str>,
+        provider: Option<&str>,
         model: Option<&str>,
         effort: Option<Option<&str>>,
         session_id: Option<Option<&str>>,
     ) -> Result<ChatRow, ChatError> {
         // Build a small SET clause by inspecting what changed. The
         // alternative (one query per field) hurts more than it
-        // helps here — there are only four fields and the writes
-        // are rare.
+        // helps here — there are only a handful of fields and the
+        // writes are rare.
         let now_ms = Utc::now().timestamp_millis();
         let mut sets: Vec<&'static str> = Vec::new();
         // Local strings keeping borrows alive across the bind loop.
         let t = title.map(str::to_owned);
+        let pv = provider.map(str::to_owned);
         let m = model.map(str::to_owned);
         let e = effort.map(|o| o.map(str::to_owned));
         let s = session_id.map(|o| o.map(str::to_owned));
         // Hand-roll the SQL because sqlx::query_builder is a fair
-        // amount of dep weight for what is essentially a 1-of-4
-        // SET clause.
+        // amount of dep weight for what is essentially a 1-of-N
+        // SET clause. The bind order below MUST match this push
+        // order.
         if t.is_some() {
             sets.push("title = ?");
+        }
+        if pv.is_some() {
+            sets.push("provider = ?");
         }
         if m.is_some() {
             sets.push("model = ?");
@@ -245,6 +251,9 @@ impl ChatRepo {
         let sql = format!("UPDATE chats SET {} WHERE id = ?", sets.join(", "));
         let mut q = sqlx::query(&sql);
         if let Some(v) = &t {
+            q = q.bind(v);
+        }
+        if let Some(v) = &pv {
             q = q.bind(v);
         }
         if let Some(v) = &m {

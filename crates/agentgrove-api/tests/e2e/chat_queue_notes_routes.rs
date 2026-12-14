@@ -1838,3 +1838,156 @@ async fn set_mode_auto_drains_pending_backlog_when_idle() {
         .unwrap();
     assert_eq!(q["mode"], "auto", "mode should report auto after the flip");
 }
+
+// ---- mid-chat provider switching --------------------------------------
+
+/// Switching the provider mid-chat updates the provider + model on the
+/// record and clears the captured provider session id (a resume token
+/// from one agent CLI can't be replayed against another). The next turn
+/// then starts fresh and is seeded with recent context by the dispatch
+/// task.
+#[tokio::test]
+async fn patch_chat_switches_provider_resets_model_and_clears_session() {
+    let h = BeHarness::start().await;
+    let chat: Value = h
+        .post_auth("/api/worktrees/wt-prov-switch/chats")
+        .json(&json!({"title":"switch","provider":"fake","model":"echo"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = chat["id"].as_str().unwrap().to_owned();
+
+    // Run one turn so the fake provider reports a session id
+    // ("fake-session"); the dispatch task persists it on SessionStart.
+    let res = h
+        .post_auth(&format!("/api/chats/{id}/prompts"))
+        .json(&json!({"content":"hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+
+    // Poll until the session id lands (dispatch is async).
+    let mut session_set = false;
+    for _ in 0..40 {
+        let view: Value = h
+            .get_auth(&format!("/api/chats/{id}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if view["session_id"].as_str() == Some("fake-session") {
+            session_set = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(session_set, "fake provider should have set a session id");
+
+    // Switch provider (fake -> claude) with a compatible model in the
+    // same PATCH.
+    let res = h
+        .patch(&format!("/api/chats/{id}"))
+        .json(&json!({"provider": "claude", "model": "sonnet"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200, "body={}", res.text().await.unwrap());
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["provider"], "claude");
+    assert_eq!(v["model"], "sonnet");
+    assert!(
+        v["session_id"].is_null(),
+        "switching provider must clear the session id"
+    );
+
+    // GET reflects the switch durably.
+    let view: Value = h
+        .get_auth(&format!("/api/chats/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(view["provider"], "claude");
+    assert_eq!(view["model"], "sonnet");
+    assert!(view["session_id"].is_null());
+}
+
+/// An unknown provider id is rejected with 400 and leaves the chat
+/// untouched.
+#[tokio::test]
+async fn patch_chat_rejects_unknown_provider() {
+    let h = BeHarness::start().await;
+    let chat: Value = h
+        .post_auth("/api/worktrees/wt-prov-bad/chats")
+        .json(&json!({"title":"bad","provider":"fake","model":"echo"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = chat["id"].as_str().unwrap().to_owned();
+
+    let res = h
+        .patch(&format!("/api/chats/{id}"))
+        .json(&json!({"provider": "not-a-real-provider", "model": "x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+
+    let view: Value = h
+        .get_auth(&format!("/api/chats/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(view["provider"], "fake", "provider unchanged on rejection");
+    assert_eq!(view["model"], "echo");
+}
+
+/// Changing the provider without supplying a model in the same call is
+/// rejected: the old model alias generally isn't valid for a different
+/// agent CLI.
+#[tokio::test]
+async fn patch_chat_switch_provider_requires_model() {
+    let h = BeHarness::start().await;
+    let chat: Value = h
+        .post_auth("/api/worktrees/wt-prov-nomodel/chats")
+        .json(&json!({"title":"nomodel","provider":"fake","model":"echo"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = chat["id"].as_str().unwrap().to_owned();
+
+    let res = h
+        .patch(&format!("/api/chats/{id}"))
+        .json(&json!({"provider": "claude"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+
+    // Re-selecting the SAME provider without a model is a harmless
+    // no-op (not a change), so it succeeds.
+    let res = h
+        .patch(&format!("/api/chats/{id}"))
+        .json(&json!({"provider": "fake"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200, "body={}", res.text().await.unwrap());
+}

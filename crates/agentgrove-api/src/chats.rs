@@ -585,45 +585,54 @@ pub(crate) async fn persist_prompt_events(state: &AppState, prompt_id: &str) {
     }
 }
 
-/// Persist a chat-level field update (rename / model / effort /
-/// session id) and update the cache. Setting a new model implicitly
-/// clears the session id since resume tokens are model-bound — we
-/// mirror that contract through the store too so a restart can't
-/// resurrect a stale token.
+/// Persist a chat-level field update (rename / provider / model /
+/// effort / session id) and update the cache. Switching the provider
+/// OR the model implicitly clears the session id: a resume token is
+/// both provider- and model-specific, so it can't be replayed against
+/// a different agent. We mirror that contract through the store too so
+/// a restart can't resurrect a stale token. The next turn then rebuilds
+/// context from recent prompts (see `spawn_dispatch_task`), which is how
+/// a mid-chat provider switch keeps continuity without a live session.
 pub(crate) async fn persist_chat_update(
     state: &AppState,
     chat_id: &str,
     title: Option<&str>,
+    provider: Option<&str>,
     model: Option<&str>,
     effort: Option<Option<&str>>,
     session_id: Option<Option<&str>>,
 ) -> Result<(), agentgrove_store::ChatError> {
-    // Resolve whether `model` is actually changing so we know
-    // whether to also clear session_id transparently.
-    let model_changes = if let Some(new_model) = model {
+    // Resolve whether `provider` / `model` are actually changing so
+    // we know whether to also clear session_id transparently.
+    let (provider_changes, model_changes) = {
         let reg = state.chats.read().await;
-        match reg.get(chat_id) {
-            Some(c) => c.model != new_model,
-            None => true,
-        }
-    } else {
-        false
+        let cur = reg.get(chat_id);
+        let pc = provider.is_some_and(|np| cur.map(|c| c.provider != np).unwrap_or(true));
+        let mc = model.is_some_and(|nm| cur.map(|c| c.model != nm).unwrap_or(true));
+        (pc, mc)
     };
-    // If the model is changing AND the caller didn't already pass
-    // session_id, force-clear it.
-    let effective_session: Option<Option<&str>> = if model_changes && session_id.is_none() {
-        Some(None)
-    } else {
-        session_id
-    };
+    // If the provider or model is changing AND the caller didn't
+    // already pass session_id, force-clear it.
+    let effective_session: Option<Option<&str>> =
+        if (provider_changes || model_changes) && session_id.is_none() {
+            Some(None)
+        } else {
+            session_id
+        };
     state
         .chat_store
-        .update(chat_id, title, model, effort, effective_session)
+        .update(chat_id, title, provider, model, effort, effective_session)
         .await?;
     let mut reg = state.chats.write().await;
     if let Some(chat) = reg.chat_mut(chat_id) {
         if let Some(t) = title {
             chat.title = t.to_owned();
+        }
+        if let Some(pv) = provider {
+            if chat.provider != pv {
+                chat.provider = pv.to_owned();
+                chat.session_id = None;
+            }
         }
         if let Some(m) = model {
             if chat.model != m {
@@ -923,6 +932,13 @@ pub async fn active_chats(State(state): State<AppState>) -> Json<Vec<ActiveChat>
 #[derive(Debug, Deserialize)]
 pub struct UpdateChatBody {
     pub title: Option<String>,
+    /// Switch the agent provider used for future turns of this chat
+    /// (e.g. `"claude"` -> `"codex"`). Must be a provider this build
+    /// knows about. Changing it clears the provider session (the next
+    /// turn starts fresh and is seeded with recent context), so a
+    /// compatible `model` for the new provider should be sent in the
+    /// same PATCH. Empty / whitespace-only is rejected.
+    pub provider: Option<String>,
     /// Override the model used for future turns of this chat (e.g.
     /// `"sonnet"` -> `"opus"`). Empty / whitespace-only is rejected.
     pub model: Option<String>,
@@ -945,8 +961,11 @@ where
     Ok(Some(Option::<String>::deserialize(de)?))
 }
 
-/// `PATCH /api/chats/:id` — update title, model, or effort. Empty
-/// `title`/`model` returns 400. Unknown id returns 404.
+/// `PATCH /api/chats/:id` — update title, provider, model, or effort.
+/// Empty `title`/`provider`/`model` returns 400; an unknown provider
+/// returns 400; unknown chat id returns 404. Switching provider
+/// requires a `model` for the new provider in the same call (the old
+/// model alias generally isn't valid for a different CLI).
 pub async fn patch(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -968,6 +987,22 @@ pub async fn patch(
         }
         None => None,
     };
+    let provider_owned: Option<String> = match body.provider {
+        Some(raw) => {
+            let trimmed = raw.trim().to_owned();
+            if trimmed.is_empty() {
+                return Err((StatusCode::BAD_REQUEST, "provider cannot be empty".into()));
+            }
+            if crate::providers::resolve(&state, &trimmed).await.is_none() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!("unknown provider: {trimmed}"),
+                ));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
     let model_owned: Option<String> = match body.model {
         Some(raw) => {
             let trimmed = raw.trim().to_owned();
@@ -978,6 +1013,25 @@ pub async fn patch(
         }
         None => None,
     };
+
+    // A provider switch needs a model valid for the new provider. If
+    // the caller changes the provider without supplying a model in the
+    // same PATCH, reject it rather than carry over an incompatible
+    // alias that would fail on the next turn.
+    if let Some(ref np) = provider_owned {
+        if model_owned.is_none() {
+            let reg = state.chats.read().await;
+            let changed = reg.get(&id).map(|c| &c.provider != np).unwrap_or(true);
+            drop(reg);
+            if changed {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "model is required when changing provider".into(),
+                ));
+            }
+        }
+    }
+
     let effort_owned: Option<Option<String>> = body.effort.map(|inner| {
         inner.and_then(|s| {
             let trimmed = s.trim().to_owned();
@@ -993,6 +1047,7 @@ pub async fn patch(
         &state,
         &id,
         title_owned.as_deref(),
+        provider_owned.as_deref(),
         model_owned.as_deref(),
         effort_owned.as_ref().map(|o| o.as_deref()),
         None,
@@ -2076,9 +2131,16 @@ async fn dispatch_via_provider(
 
                     if let AgentEvent::SessionStart { session_id } = &other {
                         let sid = session_id.clone();
-                        if let Err(e) =
-                            persist_chat_update(state, chat_id, None, None, None, Some(Some(&sid)))
-                                .await
+                        if let Err(e) = persist_chat_update(
+                            state,
+                            chat_id,
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(Some(&sid)),
+                        )
+                        .await
                         {
                             tracing::warn!(chat_id, error = %e, "persist session_id failed");
                         }
@@ -2231,9 +2293,46 @@ async fn dispatch_echo(
     persist_prompt_events(state, &prompt.id).await;
 }
 
+/// Maximum size, in bytes, of the recent-conversation context we prepend
+/// to the next turn after a provider session reset (a provider/model
+/// switch, an expired resume token, or `/compact`). The assembled prompt
+/// is handed to the agent CLI as a single process argument, so it must
+/// stay well under the OS `ARG_MAX` (1 MiB nominal on macOS; the
+/// *effective* ceiling is lower once argv + the environment + exec
+/// overhead are counted). A long chat full of large tool results
+/// otherwise overflows this and the CLI fails to spawn with `E2BIG`
+/// ("Argument list too long") — it hit every provider (claude, codex,
+/// kimi, kiro, opencode) because they all pass the prompt positionally.
+/// The cap also keeps the prepended block from crowding out the model's
+/// own context window.
+const MAX_CONTEXT_BYTES: usize = 128 * 1024;
+
+/// Per-blob cap for a single tool-call args or tool-result JSON value in
+/// the recent-context block. One giant command output (a full git diff,
+/// a file dump, a log tail) shouldn't by itself consume the whole
+/// context budget, so each blob is trimmed independently first.
+const MAX_TOOL_BLOB_BYTES: usize = 4 * 1024;
+
+/// Truncate `s` to at most `max` bytes on a UTF-8 char boundary,
+/// appending a marker that records how many bytes were dropped. Returns
+/// `s` unchanged when it already fits.
+fn truncate_on_boundary(s: String, max: usize) -> String {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let dropped = s.len() - end;
+    format!("{}… (truncated {dropped} bytes)", &s[..end])
+}
+
 /// Format one prompt + its assistant events as a full-detail context
-/// entry used when a model switch needs to carry recent history over
-/// to the new provider process.
+/// entry used when a session reset needs to carry recent history over
+/// to the new provider process. Each tool-call/tool-result blob is
+/// capped at [`MAX_TOOL_BLOB_BYTES`] so a single huge output can't
+/// dominate the context budget.
 fn format_prompt_full(prompt: &PromptRecord) -> String {
     let mut lines = vec![format!("User: {}", prompt.content.trim())];
     let mut reply = String::new();
@@ -2242,11 +2341,17 @@ fn format_prompt_full(prompt: &PromptRecord) -> String {
         match ev {
             AgentEvent::Token { text } => reply.push_str(text),
             AgentEvent::ToolCall { name, args, .. } => {
-                let args_str = serde_json::to_string(args).unwrap_or_default();
+                let args_str = truncate_on_boundary(
+                    serde_json::to_string(args).unwrap_or_default(),
+                    MAX_TOOL_BLOB_BYTES,
+                );
                 tool_notes.push(format!("  > Tool call: `{name}` {args_str}"));
             }
             AgentEvent::ToolResult { name, result, .. } => {
-                let result_str = serde_json::to_string(result).unwrap_or_default();
+                let result_str = truncate_on_boundary(
+                    serde_json::to_string(result).unwrap_or_default(),
+                    MAX_TOOL_BLOB_BYTES,
+                );
                 tool_notes.push(format!("  > Tool result: `{name}`: {result_str}"));
             }
             AgentEvent::Error { message } => {
@@ -2265,13 +2370,33 @@ fn format_prompt_full(prompt: &PromptRecord) -> String {
 /// Build a recent-context block from the last `max_prompts` prompts.
 /// Each prompt is formatted with full details so the new model can see
 /// the conversation as it happened.
+///
+/// The result is bounded by [`MAX_CONTEXT_BYTES`]: we walk newest →
+/// oldest and keep whole prompts until the next one would exceed the
+/// budget, so the most recent turns always survive, then emit them in
+/// chronological order. A final hard truncation is a backstop for the
+/// degenerate case where even a single kept prompt is over budget. This
+/// keeps the assembled prompt safely under the OS `ARG_MAX` so the
+/// agent CLI can always spawn (see [`MAX_CONTEXT_BYTES`]).
 fn build_recent_context(prompts: &[PromptRecord], max_prompts: usize) -> String {
     let start = prompts.len().saturating_sub(max_prompts);
-    prompts[start..]
-        .iter()
-        .map(format_prompt_full)
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    let recent = &prompts[start..];
+    const SEP: &str = "\n\n";
+    let mut selected: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    for p in recent.iter().rev() {
+        let entry = format_prompt_full(p);
+        let cost = entry.len() + SEP.len();
+        // Always keep at least the newest prompt; stop once adding an
+        // older one would blow the budget.
+        if !selected.is_empty() && total + cost > MAX_CONTEXT_BYTES {
+            break;
+        }
+        total += cost;
+        selected.push(entry);
+    }
+    selected.reverse();
+    truncate_on_boundary(selected.join(SEP), MAX_CONTEXT_BYTES)
 }
 
 fn build_resume_context(prompts: &[PromptRecord], max_prompts: usize) -> String {
@@ -2293,7 +2418,9 @@ fn compact_prompt() -> &'static str {
 }
 
 async fn clear_provider_session(state: &AppState, chat_id: &str) {
-    if let Err(error) = persist_chat_update(state, chat_id, None, None, None, Some(None)).await {
+    if let Err(error) =
+        persist_chat_update(state, chat_id, None, None, None, None, Some(None)).await
+    {
         tracing::warn!(chat_id, error = %error, "clear provider session failed");
     }
 }
@@ -2731,5 +2858,80 @@ mod tests {
             effective.contains("Second user message"),
             "expected original user message in effective body: {effective}"
         );
+    }
+
+    /// A long chat full of large tool results must not produce a
+    /// recent-context block big enough to overflow the OS `ARG_MAX`
+    /// when handed to a provider CLI as a single argument. Before the
+    /// byte-budget cap this reached ~0.5 MB and the CLI failed to spawn
+    /// with `E2BIG` ("Argument list too long"). The assembled context
+    /// stays within [`MAX_CONTEXT_BYTES`] regardless of history size.
+    #[test]
+    fn build_recent_context_is_bounded_by_byte_budget() {
+        let mut reg = ChatRegistry::default();
+        let c = reg.create(
+            "proj".into(),
+            None,
+            "t".into(),
+            "fake".into(),
+            "echo".into(),
+            None,
+        );
+        // 30 prompts, each carrying a 50 KB tool result => ~1.5 MB raw.
+        for i in 0..30 {
+            let p = reg.add_prompt(&c.id, format!("prompt {i}")).unwrap();
+            reg.append_event(
+                &c.id,
+                &p.id,
+                AgentEvent::ToolResult {
+                    name: "execute".into(),
+                    result: serde_json::json!({ "output": "x".repeat(50 * 1024) }),
+                    id: None,
+                },
+            );
+        }
+        let chat = reg.get(&c.id).unwrap();
+        let ctx = build_recent_context(&chat.prompts, 20);
+        assert!(
+            ctx.len() <= MAX_CONTEXT_BYTES,
+            "context must stay within the arg budget, got {} bytes",
+            ctx.len()
+        );
+        // The newest prompt is always retained.
+        assert!(
+            ctx.contains("User: prompt 29"),
+            "newest prompt must survive the budget trim"
+        );
+        // Each oversized tool blob was trimmed with the marker.
+        assert!(
+            ctx.contains("(truncated"),
+            "oversized tool results should be individually truncated"
+        );
+    }
+
+    /// A single oversized tool-result blob is capped on its own so one
+    /// giant command output can't dominate the context.
+    #[test]
+    fn format_prompt_full_caps_individual_tool_blobs() {
+        let mut reg = ChatRegistry::default();
+        let (cid, pid) = fresh_chat(&mut reg);
+        reg.append_event(
+            &cid,
+            &pid,
+            AgentEvent::ToolResult {
+                name: "execute".into(),
+                result: serde_json::json!({ "output": "y".repeat(500 * 1024) }),
+                id: None,
+            },
+        );
+        let chat = reg.get(&cid).unwrap();
+        let p = chat.prompts.iter().find(|p| p.id == pid).unwrap();
+        let formatted = format_prompt_full(p);
+        assert!(
+            formatted.len() < MAX_TOOL_BLOB_BYTES + 256,
+            "a single tool blob must be capped near MAX_TOOL_BLOB_BYTES, got {}",
+            formatted.len()
+        );
+        assert!(formatted.contains("(truncated"));
     }
 }

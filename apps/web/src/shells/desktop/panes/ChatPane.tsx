@@ -1898,6 +1898,26 @@ export default function ChatPane() {
                     </div>
                   </Show>
 
+                  {/* Open the per-chat settings dialog. This is the only
+                      entry point to a mid-chat provider switch (it also
+                      hosts thinking-effort and slash commands). Gated on
+                      an active chat, not on the model list, so a provider
+                      switch stays reachable even when the model picker is
+                      hidden. */}
+                  <Show when={chat()}>
+                    <button
+                      type="button"
+                      class="ag-btn ag-btn-ghost ag-btn-icon"
+                      title="Chat settings — switch provider or model, effort, slash commands"
+                      aria-label="Chat settings"
+                      disabled={!activeId()}
+                      onClick={() => setChatSettingsOpen(true)}
+                      data-testid="chat-settings-open"
+                    >
+                      ⚙
+                    </button>
+                  </Show>
+
                   <Show
                     when={isStreaming()}
                     fallback={
