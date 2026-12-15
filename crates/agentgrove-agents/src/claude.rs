@@ -14,6 +14,22 @@
 //! Per Anthropic's branding guidelines we surface this provider to
 //! users as plain **"Claude"**, never "Claude Code". The CLI is
 //! "Claude Code" internally, but the AgentGrove product is not.
+//!
+//! ## Model list
+//!
+//! Three sources, tried in order:
+//!
+//! 1. **A custom API endpoint.** `~/.claude/settings.json` may point
+//!    `ANTHROPIC_BASE_URL` at an OpenAI-compatible proxy (9router and
+//!    friends). Such a proxy publishes its own catalog at
+//!    `<base>/v1/models`, and the CLI forwards any id from it as
+//!    `--model`. This is the source of truth in that setup — the
+//!    Anthropic catalog below is never written, because the CLI never
+//!    talks to Anthropic.
+//! 2. **The CLI's own catalog** at
+//!    `~/.claude/cache/model-catalog/<uuid>-cc.json`, written by the
+//!    CLI when it IS authenticated against Anthropic.
+//! 3. **A curated static list** as the last resort.
 
 use crate::{
     AgentEvent, AgentProvider, ProviderDescriptor, ProviderError, ProviderId, SlashCommand,
@@ -227,6 +243,78 @@ async fn read_catalog_models(cli_version: Option<&str>) -> Vec<String> {
     }
 }
 
+// ---- custom API endpoint (OpenAI-compatible proxy) ---------------------
+
+/// Whether a stderr line is a Claude Code diagnostic rather than an
+/// error.
+///
+/// The CLI tags its own diagnostics `[claude-code:<code>]`. They are
+/// informational — e.g. `unrecognized_model` fires when the model id
+/// isn't in the CLI's built-in registry (a gateway alias like
+/// `Development`), but the request still goes through and the turn
+/// succeeds. Surfacing them as errors paints a red banner on a
+/// working chat, so we drop them.
+///
+/// The user's own config can silence them at the source with
+/// `modelOverrides` in `~/.claude/settings.json`.
+fn is_diagnostic(line: &str) -> bool {
+    line.starts_with("[claude-code:")
+}
+
+/// The user's Claude config dir (`CLAUDE_CONFIG_DIR` or `~/.claude`).
+fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| crate::endpoint::home_dir().map(|h| h.join(".claude")))
+}
+
+/// The API base URL + key the Claude CLI itself would use.
+///
+/// `~/.claude/settings.json` can carry an `env` block (with
+/// `ANTHROPIC_BASE_URL`) and an `apiKeyHelper` (a shell command that
+/// prints the key). Both are read the same way the CLI reads them, so
+/// the model list matches what the CLI will actually accept.
+async fn read_endpoint() -> Option<crate::endpoint::Endpoint> {
+    let dir = config_dir()?;
+    let text = tokio::fs::read_to_string(dir.join("settings.json"))
+        .await
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+
+    // `env` may hold the base URL directly.
+    let mut base_url = v
+        .pointer("/env/ANTHROPIC_BASE_URL")
+        .and_then(|x| x.as_str())
+        .map(str::to_string);
+
+    // The CLI also honours the environment variable itself.
+    if base_url.is_none() {
+        base_url = std::env::var("ANTHROPIC_BASE_URL").ok();
+    }
+
+    // `apiKeyHelper` is a shell command that prints the key.
+    let helper = v
+        .get("apiKeyHelper")
+        .and_then(|x| x.as_str())
+        .map(String::from);
+    let api_key = match helper {
+        Some(cmd) => crate::endpoint::run_key_helper(&cmd).await,
+        None => std::env::var("ANTHROPIC_API_KEY").ok(),
+    };
+
+    let base_url = base_url?;
+    Some(crate::endpoint::Endpoint::new(base_url, api_key))
+}
+
+/// Models the endpoint publishes, or empty when there is no custom
+/// endpoint or it didn't answer.
+async fn read_endpoint_models() -> Vec<String> {
+    match read_endpoint().await {
+        Some(ep) => crate::endpoint::model_ids(&ep).await,
+        None => Vec::new(),
+    }
+}
+
 /// Concrete [`AgentProvider`] backed by the `claude` CLI.
 #[derive(Debug, Default, Clone)]
 pub struct ClaudeProvider;
@@ -289,12 +377,21 @@ impl AgentProvider for ClaudeProvider {
         // live-fetches). The curated MODELS list stays as the fallback
         // for a missing/unreadable catalog — e.g. a fresh install that
         // hasn't fetched one yet.
+        //
+        // A custom API endpoint wins over the catalog: when
+        // `ANTHROPIC_BASE_URL` points at a proxy, the CLI never writes
+        // an Anthropic catalog (it never talks to Anthropic), and the
+        // proxy's own `/v1/models` is the list the CLI will accept.
         let models = {
             let v = version.clone();
             let fetched = crate::models_cache::get_or_fetch(
                 ProviderId::Claude,
                 crate::models_cache::DEFAULT_TTL,
                 || async move {
+                    let endpoint = read_endpoint_models().await;
+                    if !endpoint.is_empty() {
+                        return Ok(endpoint);
+                    }
                     let m = read_catalog_models(v.as_deref()).await;
                     if m.is_empty() {
                         Err("no catalog in ~/.claude/cache/model-catalog".to_string())
@@ -323,13 +420,27 @@ impl AgentProvider for ClaudeProvider {
         }
     }
 
-    /// Display names from the CLI's catalog ("Opus 5.5" for
-    /// `claude-opus-5-5`). Read straight from the catalog rather than
-    /// the models cache, which stores ids only; the file is small and
-    /// `/api/providers` is called rarely (bootstrap + manual refresh).
-    /// Empty when there's no catalog, which leaves the FE rendering
+    /// Display names for the model ids.
+    ///
+    /// Two sources:
+    ///   - The CLI's catalog ("Opus 5.5" for `claude-opus-5-5`).
+    ///   - A custom endpoint, which publishes no display name but does
+    ///     group ids by `owned_by` (`combo`, `kimi`, `nvidia`, `cc`),
+    ///     so the label is the owner.
+    ///
+    /// The endpoint wins when both exist, for the same reason it wins
+    /// in `detect()`: it's the list the CLI will actually accept.
+    /// Empty when neither is available, which leaves the FE rendering
     /// raw ids exactly as before.
     async fn model_labels(&self) -> std::collections::BTreeMap<String, String> {
+        if let Some(ep) = read_endpoint().await {
+            if let Some(entries) = crate::endpoint::entries(&ep).await {
+                return entries
+                    .into_iter()
+                    .filter(|(_, owner)| !owner.is_empty())
+                    .collect();
+            }
+        }
         let version = match find_binary() {
             Some(p) => read_version(&p).await,
             None => None,
@@ -459,11 +570,12 @@ impl AgentProvider for ClaudeProvider {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    if line.trim().is_empty() {
+                    let line = line.trim();
+                    if line.is_empty() || is_diagnostic(line) {
                         continue;
                     }
                     let _ = events_for_stderr.send(AgentEvent::Error {
-                        message: line.trim().to_string(),
+                        message: line.to_string(),
                     });
                 }
             })
@@ -992,6 +1104,21 @@ mod tests {
     fn catalog_models_empty_on_garbage_so_caller_falls_back() {
         assert!(parse_catalog_models("not json", Some("2.1.327")).is_empty());
         assert!(parse_catalog_models("{}", Some("2.1.327")).is_empty());
+    }
+
+    #[test]
+    fn claude_code_diagnostics_are_not_errors() {
+        // The CLI tags its diagnostics; they must not become error
+        // events (a gateway alias like `Development` is not in the
+        // CLI's registry, yet the turn succeeds).
+        assert!(is_diagnostic(
+            r#"[claude-code:unrecognized_model] {"model":"Development","query_source":"sdk"}"#
+        ));
+        assert!(is_diagnostic("[claude-code:some_future_code]"));
+        // Real errors must still surface.
+        assert!(!is_diagnostic("Error: request failed"));
+        assert!(!is_diagnostic("API Error: 401 Unauthorized"));
+        assert!(!is_diagnostic(""));
     }
 
     #[test]

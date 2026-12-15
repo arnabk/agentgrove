@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 
 pub mod claude;
 pub mod codex;
+pub mod endpoint;
 pub mod fake;
 pub mod kimi;
 pub mod kiro;

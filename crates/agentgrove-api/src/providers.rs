@@ -212,6 +212,9 @@ pub async fn refresh(
 ) -> Result<Json<ProviderDto>, StatusCode> {
     let p = resolve(&state, &id).await.ok_or(StatusCode::NOT_FOUND)?;
     agentgrove_agents::models_cache::invalidate(p.id());
+    // The endpoint-backed providers keep their own copy of the fetched
+    // list (it carries the display labels too), so drop it as well.
+    agentgrove_agents::endpoint::invalidate_cache();
     Ok(Json(ProviderDto::from_provider(&p).await))
 }
 
