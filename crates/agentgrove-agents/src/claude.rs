@@ -76,6 +76,140 @@ const MODELS: &[&str] = &[
     "claude-3-5-haiku-20241022",
 ];
 
+/// Family aliases offered above whatever the live catalog reports.
+/// They never age out (Anthropic resolves them server-side), so they
+/// stay useful even when the catalog is unreachable.
+const ALIASES: &[&str] = &["sonnet", "opus", "haiku"];
+
+/// Is dotted-numeric version `a` older than `b`? Compares segment by
+/// segment, treating a missing or non-numeric segment as 0, so
+/// "2.1.327" < "9.9.999" and "10.0.0" > "9.9.999" (a plain string
+/// compare would get that last one backwards).
+fn version_lt(a: &str, b: &str) -> bool {
+    let seg = |s: &str| -> Vec<u64> {
+        s.split('.')
+            .map(|p| {
+                p.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0)
+            })
+            .collect()
+    };
+    let (av, bv) = (seg(a), seg(b));
+    for i in 0..av.len().max(bv.len()) {
+        let (x, y) = (
+            av.get(i).copied().unwrap_or(0),
+            bv.get(i).copied().unwrap_or(0),
+        );
+        if x != y {
+            return x < y;
+        }
+    }
+    false
+}
+
+/// Model ids from a `model-catalog` JSON document, in dropdown order.
+///
+/// The CLI writes this catalog (refreshed roughly hourly) to
+/// `~/.claude/cache/model-catalog/<uuid>-cc.json`. Each entry carries
+/// an `id`, a display `name` ("Opus 5.5"), a `section` and sometimes a
+/// `min_claude_code_version`. We keep the catalog's own ordering
+/// within a section and put `main` ahead of `overflow`, which is how
+/// the CLI's own picker reads.
+///
+/// Returns an empty vec on anything unexpected (unparseable JSON,
+/// missing path, no usable rows) so the caller can fall back to the
+/// curated [`MODELS`] list rather than showing an empty dropdown.
+fn parse_catalog_models(raw: &str, cli_version: Option<&str>) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(rows) = v
+        .pointer("/catalog/config/models")
+        .and_then(|m| m.as_array())
+    else {
+        return Vec::new();
+    };
+    let (mut main, mut overflow) = (Vec::new(), Vec::new());
+    for row in rows {
+        // A row without an id is unusable; skip rather than guess.
+        let Some(id) = row.get("id").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        // Hide releases this CLI is too old to accept — offering one
+        // would only fail at spawn time. An unknown local version
+        // hides nothing.
+        if let (Some(min), Some(cur)) = (
+            row.get("min_claude_code_version").and_then(|x| x.as_str()),
+            cli_version,
+        ) {
+            if version_lt(cur, min) {
+                continue;
+            }
+        }
+        // Default to `main` so a future section rename doesn't bury
+        // everything at the bottom.
+        match row.get("section").and_then(|x| x.as_str()) {
+            Some("overflow") => overflow.push(id.to_string()),
+            _ => main.push(id.to_string()),
+        }
+    }
+    main.extend(overflow);
+    main
+}
+
+/// Prepend the family aliases to a catalog list, without duplicating
+/// an id the catalog already supplied.
+fn merge_alias_tier(catalog: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = ALIASES.iter().map(|s| (*s).to_string()).collect();
+    for id in catalog {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Read the newest catalog file the CLI has written. `CLAUDE_CONFIG_DIR`
+/// is honoured for parity with the CLI's own override.
+async fn read_catalog_models(cli_version: Option<&str>) -> Vec<String> {
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| directories_next::BaseDirs::new().map(|b| b.home_dir().join(".claude")));
+    let Some(dir) = base else {
+        return Vec::new();
+    };
+    let dir = dir.join("cache").join("model-catalog");
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+        return Vec::new();
+    };
+    // The directory is keyed by account/surface; take the most
+    // recently modified `.json` so a stale sibling can't win.
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    while let Ok(Some(e)) = entries.next_entry().await {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let mtime = match e.metadata().await.and_then(|m| m.modified()) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        if newest.as_ref().is_none_or(|(best, _)| mtime > *best) {
+            newest = Some((mtime, p));
+        }
+    }
+    let Some((_, path)) = newest else {
+        return Vec::new();
+    };
+    let Ok(text) = tokio::fs::read_to_string(&path).await else {
+        return Vec::new();
+    };
+    parse_catalog_models(&text, cli_version)
+}
+
 /// Concrete [`AgentProvider`] backed by the `claude` CLI.
 #[derive(Debug, Default, Clone)]
 pub struct ClaudeProvider;
@@ -133,6 +267,32 @@ impl AgentProvider for ClaudeProvider {
             Some(p) => read_version(p).await,
             None => None,
         };
+        // Prefer the CLI's own model catalog so new releases appear
+        // without an AgentGrove update (every other provider already
+        // live-fetches). The curated MODELS list stays as the fallback
+        // for a missing/unreadable catalog — e.g. a fresh install that
+        // hasn't fetched one yet.
+        let models = {
+            let v = version.clone();
+            let fetched = crate::models_cache::get_or_fetch(
+                ProviderId::Claude,
+                crate::models_cache::DEFAULT_TTL,
+                || async move {
+                    let m = read_catalog_models(v.as_deref()).await;
+                    if m.is_empty() {
+                        Err("no catalog in ~/.claude/cache/model-catalog".to_string())
+                    } else {
+                        Ok(m)
+                    }
+                },
+            )
+            .await;
+            if fetched.is_empty() {
+                MODELS.iter().map(|s| (*s).to_string()).collect()
+            } else {
+                merge_alias_tier(fetched)
+            }
+        };
         ProviderDescriptor {
             id: ProviderId::Claude,
             label: "Claude".to_string(),
@@ -140,7 +300,7 @@ impl AgentProvider for ClaudeProvider {
             path,
             version,
             default_model: DEFAULT_MODEL.to_string(),
-            models: MODELS.iter().map(|s| (*s).to_string()).collect(),
+            models,
             supports_resume: true,
             supports_current_os: crate::supports_current_os(crate::provider_os_support("claude")),
         }
@@ -727,5 +887,86 @@ mod tests {
         assert!(d.supports_resume);
         assert_eq!(d.default_model, "sonnet");
         // available + version + path are environment-dependent.
+    }
+
+    /// A trimmed copy of the real catalog shape written by the CLI to
+    /// `~/.claude/cache/model-catalog/<uuid>-cc.json`.
+    fn catalog_fixture() -> String {
+        json!({
+            "version": 2,
+            "fetchedAt": 1796255644610i64,
+            "staleAt": 1796259006509i64,
+            "catalog": {
+                "surface": "cc",
+                "config": {
+                    "id": "cc",
+                    "models": [
+                        {"id": "claude-opus-5-5", "name": "Opus 5.5", "section": "main",
+                         "quick_select": true, "min_claude_code_version": "2.1.280"},
+                        {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "section": "main",
+                         "quick_select": true},
+                        // Needs a newer CLI than our fixture reports.
+                        {"id": "claude-fable-9-9", "name": "Fable 9.9", "section": "main",
+                         "quick_select": true, "min_claude_code_version": "9.9.999"},
+                        // Overflow entries must come after main ones.
+                        {"id": "claude-opus-4-8", "name": "Opus 4.8", "section": "overflow"},
+                        // No id → skipped rather than panicking.
+                        {"name": "Nameless", "section": "main"}
+                    ]
+                },
+                "state": {"id": "cc", "model": "claude-sonnet-5-5"}
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn catalog_models_are_ordered_main_then_overflow() {
+        let got = parse_catalog_models(&catalog_fixture(), Some("2.1.327"));
+        assert_eq!(
+            got,
+            vec![
+                "claude-opus-5-5".to_string(),
+                "claude-sonnet-5-5".to_string(),
+                "claude-opus-4-8".to_string(),
+            ],
+            "main section first (catalog order), then overflow; no-id rows dropped"
+        );
+    }
+
+    #[test]
+    fn catalog_models_hide_releases_the_installed_cli_is_too_old_for() {
+        // Fable 9.9 requires 9.9.999; an older CLI must not be offered
+        // a model it would reject at spawn time.
+        let got = parse_catalog_models(&catalog_fixture(), Some("2.1.327"));
+        assert!(!got.contains(&"claude-fable-9-9".to_string()));
+        // 10.x clears the gate, so it shows up.
+        let newer = parse_catalog_models(&catalog_fixture(), Some("10.0.0"));
+        assert!(newer.contains(&"claude-fable-9-9".to_string()));
+    }
+
+    #[test]
+    fn catalog_models_keep_everything_when_cli_version_is_unknown() {
+        // Unknown version must not silently hide gated models.
+        let got = parse_catalog_models(&catalog_fixture(), None);
+        assert!(got.contains(&"claude-fable-9-9".to_string()));
+    }
+
+    #[test]
+    fn catalog_models_empty_on_garbage_so_caller_falls_back() {
+        assert!(parse_catalog_models("not json", Some("2.1.327")).is_empty());
+        assert!(parse_catalog_models("{}", Some("2.1.327")).is_empty());
+    }
+
+    #[test]
+    fn catalog_list_is_prefixed_with_family_aliases() {
+        // The aliases stay on top (they never age out), and a catalog
+        // id is never duplicated by one.
+        let merged = merge_alias_tier(vec!["claude-opus-5-5".to_string(), "sonnet".to_string()]);
+        assert_eq!(merged[0], "sonnet");
+        assert_eq!(merged[1], "opus");
+        assert_eq!(merged[2], "haiku");
+        assert_eq!(merged.iter().filter(|m| *m == "sonnet").count(), 1);
+        assert!(merged.contains(&"claude-opus-5-5".to_string()));
     }
 }
