@@ -274,6 +274,18 @@ pub trait AgentProvider: Send + Sync {
     /// missing) so the FE can render the picker uniformly.
     async fn detect(&self) -> ProviderDescriptor;
 
+    /// Human-readable display names for the ids in
+    /// [`ProviderDescriptor::models`], keyed by id (e.g.
+    /// `"claude-opus-5-5"` -> `"Opus 5.5"`).
+    ///
+    /// Purely presentational: the FE shows the name and keeps the id as
+    /// the value it sends back, so an id with no entry just renders as
+    /// itself. Defaults to empty, so a provider whose ids are already
+    /// readable needs no implementation.
+    async fn model_labels(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::new()
+    }
+
     /// Spawn a single turn. `prompt` is the user message, `opts` carries
     /// cwd / model / resume / etc. Events flow on `events`. Returns when
     /// the underlying CLI exits.

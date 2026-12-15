@@ -1,3 +1,4 @@
+import { buildModelOptions } from "@/core/lib/modelOptions";
 import { For, Show, createEffect, createSignal, createMemo, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
 import {
@@ -981,7 +982,7 @@ function ProvidersTab() {
     if (!pid) return [];
     const p = state.providers.find((p) => p.id === pid);
     if (!p) return [];
-    return p.models.map((m) => ({ value: m, label: m }));
+    return buildModelOptions(p.models, p.model_labels);
   });
 
   async function onDefaultProvider(v: string) {

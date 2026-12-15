@@ -1,3 +1,4 @@
+import { buildModelOptions } from "@/core/lib/modelOptions";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { createVirtualizer } from "@tanstack/solid-virtual";
@@ -1352,24 +1353,7 @@ export default function ChatPane() {
     const provider = providers().find((p) => p.id === c.provider);
     const list = [...(provider?.models ?? [])];
     if (c.model && !list.includes(c.model)) list.push(c.model);
-    const datedRe = /-(\d{8})$/;
-    return list.map((m) => {
-      const match = datedRe.exec(m);
-      if (match) {
-        const inner = m
-          .replace(/^claude-/, "")
-          .replace(/-\d{8}$/, "")
-          .split("-");
-        const family = inner.shift() ?? "";
-        const version = inner.join(".");
-        return {
-          value: m,
-          label: m,
-          hint: version ? `${family} ${version}` : family,
-        };
-      }
-      return { value: m, label: m, hint: "→ latest" };
-    });
+    return buildModelOptions(list, provider?.model_labels);
   });
 
   /** Persist a model change for the current chat. PATCHes the BE,

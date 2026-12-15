@@ -222,6 +222,11 @@ export interface ProviderDescriptor {
    *  Drives the model dropdown in the new-chat dialog. Power users
    *  can still type a free-form id in per-chat settings. */
   models: string[];
+  /** Display names for ids in `models`, keyed by id (e.g.
+   *  `"claude-opus-5-5"` -> `"Opus 5.5"`). Presentational only — the id
+   *  stays the value sent back to the provider. Ids missing from the map
+   *  render as themselves; empty for providers with readable ids. */
+  model_labels?: Record<string, string>;
   supports_resume: boolean;
   supports_current_os: boolean;
   install_hint: string;

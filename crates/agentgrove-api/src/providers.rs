@@ -40,6 +40,12 @@ pub struct ProviderDto {
     /// Drives the model dropdown in the FE's new-chat dialog. May be
     /// empty for providers that don't have stable aliases.
     pub models: Vec<String>,
+    /// Display names for ids in `models`, keyed by id (e.g.
+    /// `"claude-opus-5-5"` -> `"Opus 5.5"`). Presentational only — the
+    /// FE still sends the id back. Ids absent from this map render as
+    /// themselves, and the map is empty for providers whose ids are
+    /// already readable.
+    pub model_labels: std::collections::BTreeMap<String, String>,
     /// Whether the provider can resume a previous session.
     pub supports_resume: bool,
     /// Whether the provider's CLI can run on the current operating system.
@@ -70,10 +76,20 @@ impl ProviderDto {
             version: d.version,
             default_model: d.default_model,
             models: d.models,
+            model_labels: std::collections::BTreeMap::new(),
             supports_resume: d.supports_resume,
             supports_current_os: d.supports_current_os,
             install_hint,
         }
+    }
+
+    /// Build a DTO and attach the provider's display names. Separate
+    /// from `from_descriptor` because labels come off the provider
+    /// (trait method), not the descriptor.
+    async fn from_provider(p: &Arc<dyn AgentProvider>) -> Self {
+        let mut dto = Self::from_descriptor(p.detect().await);
+        dto.model_labels = p.model_labels().await;
+        dto
     }
 }
 
@@ -145,7 +161,7 @@ pub async fn resolve(state: &AppState, id: &str) -> Option<Arc<dyn AgentProvider
 pub async fn list(State(state): State<AppState>) -> Json<Vec<ProviderDto>> {
     let mut out = Vec::with_capacity(state.providers.providers.len());
     for p in state.providers.providers.iter() {
-        out.push(ProviderDto::from_descriptor(p.detect().await));
+        out.push(ProviderDto::from_provider(p).await);
     }
     Json(out)
 }
@@ -196,7 +212,7 @@ pub async fn refresh(
 ) -> Result<Json<ProviderDto>, StatusCode> {
     let p = resolve(&state, &id).await.ok_or(StatusCode::NOT_FOUND)?;
     agentgrove_agents::models_cache::invalidate(p.id());
-    Ok(Json(ProviderDto::from_descriptor(p.detect().await)))
+    Ok(Json(ProviderDto::from_provider(&p).await))
 }
 
 /// Body for `PUT /api/providers/:id/config`. Encrypts + stores the

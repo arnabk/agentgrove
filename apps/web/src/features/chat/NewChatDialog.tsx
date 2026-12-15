@@ -1,3 +1,4 @@
+import { buildModelOptions } from "@/core/lib/modelOptions";
 import { For, Show, createSignal, onMount } from "solid-js";
 import { api, type Chat, type ProviderDescriptor } from "@/core/api/client";
 import { state } from "@/core/stores/app";
@@ -157,30 +158,7 @@ export default function NewChatDialog(props: Props) {
    *      of the id) so the list still reads cleanly when collapsed. */
   const modelOptions = (): SelectOption[] => {
     const provider = activeProvider();
-    const list = provider?.models ?? [];
-    // Crude but reliable: Claude's dated ids look like
-    // `claude-<family>-<version>-<YYYYMMDD>` so any string with an
-    // 8-digit suffix is a pin; everything else is an alias.
-    const datedRe = /-(\d{8})$/;
-    return list.map((m): SelectOption => {
-      const match = datedRe.exec(m);
-      if (match) {
-        // Family hint = everything between `claude-` and the version
-        // marker, e.g. "claude-sonnet-4-5-20250929" → "sonnet 4.5".
-        const inner = m
-          .replace(/^claude-/, "")
-          .replace(/-\d{8}$/, "")
-          .split("-");
-        const family = inner.shift() ?? "";
-        const version = inner.join(".");
-        return {
-          value: m,
-          label: m,
-          hint: version ? `${family} ${version}` : family,
-        };
-      }
-      return { value: m, label: m, hint: "→ latest" };
-    });
+    return buildModelOptions(provider?.models ?? [], provider?.model_labels);
   };
 
   function onPickProvider(id: string) {

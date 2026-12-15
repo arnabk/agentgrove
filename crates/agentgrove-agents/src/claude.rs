@@ -112,6 +112,18 @@ fn version_lt(a: &str, b: &str) -> bool {
 
 /// Model ids from a `model-catalog` JSON document, in dropdown order.
 ///
+/// Thin wrapper over [`parse_catalog_entries`] for callers that only
+/// need the ids.
+fn parse_catalog_models(raw: &str, cli_version: Option<&str>) -> Vec<String> {
+    parse_catalog_entries(raw, cli_version)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// `(id, display name)` pairs from a `model-catalog` JSON document, in
+/// dropdown order.
+///
 /// The CLI writes this catalog (refreshed roughly hourly) to
 /// `~/.claude/cache/model-catalog/<uuid>-cc.json`. Each entry carries
 /// an `id`, a display `name` ("Opus 5.5"), a `section` and sometimes a
@@ -122,7 +134,7 @@ fn version_lt(a: &str, b: &str) -> bool {
 /// Returns an empty vec on anything unexpected (unparseable JSON,
 /// missing path, no usable rows) so the caller can fall back to the
 /// curated [`MODELS`] list rather than showing an empty dropdown.
-fn parse_catalog_models(raw: &str, cli_version: Option<&str>) -> Vec<String> {
+fn parse_catalog_entries(raw: &str, cli_version: Option<&str>) -> Vec<(String, String)> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
         return Vec::new();
     };
@@ -149,11 +161,18 @@ fn parse_catalog_models(raw: &str, cli_version: Option<&str>) -> Vec<String> {
                 continue;
             }
         }
+        // Fall back to the id when the catalog omits a name, so the
+        // FE always has something to render.
+        let name = row
+            .get("name")
+            .and_then(|x| x.as_str())
+            .unwrap_or(id)
+            .to_string();
         // Default to `main` so a future section rename doesn't bury
         // everything at the bottom.
         match row.get("section").and_then(|x| x.as_str()) {
-            Some("overflow") => overflow.push(id.to_string()),
-            _ => main.push(id.to_string()),
+            Some("overflow") => overflow.push((id.to_string(), name)),
+            _ => main.push((id.to_string(), name)),
         }
     }
     main.extend(overflow);
@@ -174,17 +193,12 @@ fn merge_alias_tier(catalog: Vec<String>) -> Vec<String> {
 
 /// Read the newest catalog file the CLI has written. `CLAUDE_CONFIG_DIR`
 /// is honoured for parity with the CLI's own override.
-async fn read_catalog_models(cli_version: Option<&str>) -> Vec<String> {
+async fn read_catalog_text() -> Option<String> {
     let base = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .or_else(|| directories_next::BaseDirs::new().map(|b| b.home_dir().join(".claude")));
-    let Some(dir) = base else {
-        return Vec::new();
-    };
-    let dir = dir.join("cache").join("model-catalog");
-    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
-        return Vec::new();
-    };
+        .or_else(|| directories_next::BaseDirs::new().map(|b| b.home_dir().join(".claude")))?;
+    let dir = base.join("cache").join("model-catalog");
+    let mut entries = tokio::fs::read_dir(&dir).await.ok()?;
     // The directory is keyed by account/surface; take the most
     // recently modified `.json` so a stale sibling can't win.
     let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
@@ -201,13 +215,16 @@ async fn read_catalog_models(cli_version: Option<&str>) -> Vec<String> {
             newest = Some((mtime, p));
         }
     }
-    let Some((_, path)) = newest else {
-        return Vec::new();
-    };
-    let Ok(text) = tokio::fs::read_to_string(&path).await else {
-        return Vec::new();
-    };
-    parse_catalog_models(&text, cli_version)
+    let (_, path) = newest?;
+    tokio::fs::read_to_string(&path).await.ok()
+}
+
+/// Catalog model ids, or empty when no usable catalog exists.
+async fn read_catalog_models(cli_version: Option<&str>) -> Vec<String> {
+    match read_catalog_text().await {
+        Some(text) => parse_catalog_models(&text, cli_version),
+        None => Vec::new(),
+    }
 }
 
 /// Concrete [`AgentProvider`] backed by the `claude` CLI.
@@ -304,6 +321,25 @@ impl AgentProvider for ClaudeProvider {
             supports_resume: true,
             supports_current_os: crate::supports_current_os(crate::provider_os_support("claude")),
         }
+    }
+
+    /// Display names from the CLI's catalog ("Opus 5.5" for
+    /// `claude-opus-5-5`). Read straight from the catalog rather than
+    /// the models cache, which stores ids only; the file is small and
+    /// `/api/providers` is called rarely (bootstrap + manual refresh).
+    /// Empty when there's no catalog, which leaves the FE rendering
+    /// raw ids exactly as before.
+    async fn model_labels(&self) -> std::collections::BTreeMap<String, String> {
+        let version = match find_binary() {
+            Some(p) => read_version(&p).await,
+            None => None,
+        };
+        let Some(text) = read_catalog_text().await else {
+            return std::collections::BTreeMap::new();
+        };
+        parse_catalog_entries(&text, version.as_deref())
+            .into_iter()
+            .collect()
     }
 
     async fn spawn(
@@ -956,6 +992,31 @@ mod tests {
     fn catalog_models_empty_on_garbage_so_caller_falls_back() {
         assert!(parse_catalog_models("not json", Some("2.1.327")).is_empty());
         assert!(parse_catalog_models("{}", Some("2.1.327")).is_empty());
+    }
+
+    #[test]
+    fn catalog_entries_carry_display_names() {
+        let got = parse_catalog_entries(&catalog_fixture(), Some("2.1.327"));
+        assert_eq!(
+            got,
+            vec![
+                ("claude-opus-5-5".to_string(), "Opus 5.5".to_string()),
+                ("claude-sonnet-5-5".to_string(), "Sonnet 5.5".to_string()),
+                ("claude-opus-4-8".to_string(), "Opus 4.8".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_entry_without_a_name_falls_back_to_its_id() {
+        let raw = json!({
+            "catalog": {"config": {"models": [{"id": "claude-x-1", "section": "main"}]}}
+        })
+        .to_string();
+        assert_eq!(
+            parse_catalog_entries(&raw, None),
+            vec![("claude-x-1".to_string(), "claude-x-1".to_string())]
+        );
     }
 
     #[test]

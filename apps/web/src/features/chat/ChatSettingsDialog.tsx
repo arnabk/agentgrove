@@ -1,3 +1,4 @@
+import { buildModelOptions } from "@/core/lib/modelOptions";
 import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
 import { api, type ChatView, type SlashCommand } from "@/core/api/client";
 import { state } from "@/core/stores/app";
@@ -82,7 +83,7 @@ export default function ChatSettingsDialog(props: Props) {
     const list = [...(p?.models ?? [])];
     const cur = model().trim();
     if (cur && !list.includes(cur)) list.push(cur);
-    return list.map((m) => ({ value: m, label: m }));
+    return buildModelOptions(list, p?.model_labels);
   });
 
   const providerOptions = (): SelectOption[] =>
