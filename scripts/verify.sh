@@ -128,6 +128,20 @@ BASE_URL="http://localhost:$FE_PORT" PW_LIVE=1 \
 PW_MOBILE_EXIT=$?
 check "12: Mobile shell (selector + nav + tabs + chat)" test "$PW_MOBILE_EXIT" = 0
 
+# Left-rail PR/merge chip regression tests. Forge-shaped endpoints (worktree
+# list, remote-status, merge-pr) are stubbed in-browser, so this runs no git
+# or gh/glab command and writes nothing to the backend — it only needs the
+# live stack to serve the app. Guards two reported bugs: the merge chip
+# flickering straight back after a click, and PR state only refreshing on the
+# slow drift poll instead of when a chat turn finishes.
+echo "[verify] running PR/merge chip checks"
+BASE_URL="http://localhost:$FE_PORT" PW_LIVE=1 \
+  AGENTGROVE_BE_URL="http://127.0.0.1:$BE_PORT" \
+  REPO_ROOT="$REPO" \
+  pnpm -C apps/web exec playwright test e2e/pr-chip-merge.spec.ts --workers=1 --reporter=line >"$LOG_DIR/verify-playwright-prchip.log" 2>&1
+PW_PRCHIP_EXIT=$?
+check "13: PR/merge chip (clears on merge, refreshes on turn end)" test "$PW_PRCHIP_EXIT" = 0
+
 # ---- summary -------------------------------------------------------------
 echo
 echo "================ VERIFY RESULTS ================"
@@ -143,5 +157,6 @@ if [ "${#FAIL[@]}" -ne 0 ]; then
   echo "--- playwright log (tail) ---"; tail -50 "$LOG_DIR/verify-playwright.log" 2>/dev/null || true
   echo "--- playwright desktop-shell log (tail) ---"; tail -30 "$LOG_DIR/verify-playwright-desktop.log" 2>/dev/null || true
   echo "--- playwright mobile log (tail) ---"; tail -50 "$LOG_DIR/verify-playwright-mobile.log" 2>/dev/null || true
+  echo "--- playwright pr-chip log (tail) ---"; tail -50 "$LOG_DIR/verify-playwright-prchip.log" 2>/dev/null || true
   exit 1
 fi

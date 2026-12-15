@@ -10,13 +10,14 @@
 //      60s drift poll. Finishing a chat turn in a worktree must re-fetch that
 //      worktree's remote status within a few seconds.
 //
-// Everything forge-shaped is stubbed with `page.route`, so no real git or
-// `gh`/`glab` command runs. The tests need ONE real, ready worktree on a real
-// project so the rail renders a real row with real ids; they create it via the
-// API and remove it afterwards.
+// Everything the rail talks to is stubbed with `page.route` — the worktree
+// list, remote-status and merge-pr — so no real git worktree, no `gh`/`glab`
+// command and no backend writes are involved. The only live dependency is a
+// project to navigate to, which is resolved (or seeded) via helpers, so this
+// runs unchanged on a dev machine and in CI.
 
 import { test, expect, Page, Route } from "@playwright/test";
-import { BASE, BE_URL, seedBackend } from "./helpers";
+import { BASE, ensureProject, seedBackend } from "./helpers";
 
 type PrStub = {
   number: number;
@@ -113,45 +114,27 @@ function fmt(tl: Timeline): string {
   return tl.map(([ms, v]) => `${ms}:${v ? "present" : "absent"}`).join(",");
 }
 
-const PROJECT_ID = "01a01209-9133-7cd3-8976-744137fc5b46";
+/** The worktree under test. It is injected into the rail by intercepting the
+ *  worktree-list endpoint, so no real git worktree is created and nothing is
+ *  written to the backend. Every endpoint the rail calls for this id
+ *  (remote-status, merge-pr) is stubbed, so the id never has to exist. */
+const WT_ID = "01a00000-0000-7000-8000-00000000c419";
 
-type WtRow = { id: string; status: string; branch: string };
-
-async function listWorktrees(): Promise<WtRow[]> {
-  return (await (await fetch(`${BE_URL}/api/projects/${PROJECT_ID}/worktrees`)).json()) as WtRow[];
-}
-
-/** Reuse an existing ready worktree when the project has one (cheap, and
- *  leaves the user's worktree list untouched); otherwise create a throwaway
- *  one. The second element says whether the caller must delete it. */
-async function ensureWorktree(): Promise<{ id: string; mine: boolean }> {
-  const existing = (await listWorktrees()).find((r) => r.status === "ready");
-  if (existing) return { id: existing.id, mine: false };
-  return { id: (await createWorktree()).id, mine: true };
-}
-
-async function createWorktree(): Promise<{ id: string; branch: string }> {
-  const branch = `ag-fe-val-${Date.now()}`;
-  const res = await fetch(`${BE_URL}/api/projects/${PROJECT_ID}/worktrees`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ branch, base_ref: "main" }),
-  });
-  if (!res.ok) throw new Error(`worktree create failed: ${res.status} ${await res.text()}`);
-  const wt = (await res.json()) as { id: string };
-  // Wait for git to finish adding the worktree.
-  for (let i = 0; i < 20; i++) {
-    const row = (await listWorktrees()).find((r) => r.id === wt.id);
-    if (row?.status === "ready") return { id: wt.id, branch };
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  throw new Error("worktree never became ready");
-}
-
-async function deleteWorktree(id: string) {
-  await fetch(`${BE_URL}/api/projects/${PROJECT_ID}/worktrees/${id}`, { method: "DELETE" }).catch(
-    () => {},
-  );
+function syntheticWorktree(projectId: string) {
+  const now = new Date().toISOString();
+  return {
+    id: WT_ID,
+    project_id: projectId,
+    branch: "pr-chip-spec",
+    base_ref: "main",
+    path: "/tmp/pr-chip-spec",
+    status: "ready",
+    pre_script: null,
+    post_script: null,
+    created_at: now,
+    updated_at: now,
+    removed_at: null,
+  };
 }
 
 /** Mutable stub state + a timestamped request log, shared with the routes. */
@@ -181,6 +164,18 @@ function newHarness(over: Partial<Harness> = {}): Harness {
 }
 
 async function installRoutes(page: Page, wtId: string, h: Harness) {
+  // Inject the worktree under test into the rail. Scoped to the project under
+  // test: the rail renders rows for every expanded project, so intercepting
+  // all of them would repeat this id once per project and break the
+  // strict-mode locator. Other projects keep serving their real worktrees.
+  await page.route(`**/api/projects/${projectId}/worktrees`, async (route: Route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([syntheticWorktree(projectId)]),
+    });
+  });
   await page.route(`**/api/worktrees/${wtId}/remote-status`, async (route: Route) => {
     h.statusCalls.push(Date.now() - h.t0);
     await route.fulfill({
@@ -203,23 +198,21 @@ async function installRoutes(page: Page, wtId: string, h: Harness) {
 }
 
 async function openRail(page: Page, wtId: string) {
-  await page.goto(`${BASE.replace(/\/$/, "")}/p/${PROJECT_ID}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${BASE.replace(/\/$/, "")}/p/${projectId}`, { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("app-root")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId(`worktree-${wtId}`)).toBeVisible({ timeout: 20_000 });
 }
 
+/** Resolved once for the run: an existing project, or a freshly-seeded one
+ *  rooted at the repo (helpers.ensureProject), so this spec runs on any
+ *  machine and in CI rather than against a hardcoded id. */
+let projectId = "";
+
 test.describe("left rail PR/merge chip", () => {
-  let wtId = "";
-  let ownsWt = false;
+  const wtId = WT_ID;
 
   test.beforeAll(async () => {
-    const wt = await ensureWorktree();
-    wtId = wt.id;
-    ownsWt = wt.mine;
-  });
-
-  test.afterAll(async () => {
-    if (wtId && ownsWt) await deleteWorktree(wtId);
+    projectId = await ensureProject();
   });
 
   // H1 — bug 1. The forge keeps reporting the PR as open for the whole test
@@ -337,7 +330,7 @@ test.describe("left rail PR/merge chip", () => {
     const chatId = "11111111-1111-1111-1111-111111111111";
     const h = newHarness({
       pr: null, // no PR yet
-      activeChats: [{ chat_id: chatId, project_id: PROJECT_ID, worktree_id: wtId }],
+      activeChats: [{ chat_id: chatId, project_id: projectId, worktree_id: wtId }],
     });
     await seedBackend(page);
     await installRoutes(page, wtId, h);
