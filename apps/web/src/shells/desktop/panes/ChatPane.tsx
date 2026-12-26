@@ -2140,15 +2140,19 @@ function VirtualizedTimeline(props: {
 
   /** Apply the user's scroll rule: if we haven't established a user
    *  position yet, or the user is already at the bottom, jump to the
-   *  bottom. Otherwise restore the last user scroll position. */
+   *  bottom. When the user is scrolled up reading history, do
+   *  nothing. */
   function enforceScrollRule() {
     if (!scrollRef || scrollRef.clientHeight === 0) return;
-    if (userScrollTop === null || userAtBottom) {
-      scrollToBottom();
-    } else {
-      markProgrammatic();
-      scrollRef.scrollTop = userScrollTop;
-    }
+    // The user is scrolled up reading history: hands off the scroll
+    // entirely. Tail growth (streaming tokens, new prompts) lands
+    // below the viewport and cannot move it on its own — every prior
+    // attempt to "restore" the reading position here wrote scrollTop
+    // on each mutation, yanking the viewport while the user scrolled
+    // (the flicker-while-streaming bug). When they return to the
+    // bottom, the at-bottom follow resumes via onWheel/onScroll.
+    if (userScrollTop !== null && !userAtBottom) return;
+    scrollToBottom();
   }
 
   createEffect(() => {
@@ -2222,15 +2226,18 @@ function VirtualizedTimeline(props: {
     const mo = new window.MutationObserver(() => {
       if (!scrollRef || scrollRef.clientHeight === 0) return;
       if (preserveAnchor) return; // backfill effect handles this
+      // Scrolled up reading history: hands off. Writing scrollTop here
+      // on every streamed mutation is the flicker-while-streaming bug,
+      // and opening the contentChangedUntil window also blocked
+      // onScroll (and with it the load-older trigger) for as long as
+      // the stream kept mutating the DOM.
+      if (userScrollTop !== null && !userAtBottom) return;
       // Block onScroll from treating the browser's layout-induced scroll as a
       // user gesture. The ResizeObserver below will replace this with a shorter,
       // size-based enforcement window.
       contentChangedUntil = Date.now() + 300;
       if (userScrollTop === null || userAtBottom) {
         scrollToBottom();
-      } else {
-        markProgrammatic();
-        scrollRef.scrollTop = userScrollTop;
       }
     });
     mo.observe(contentRef, { childList: true, subtree: true });
@@ -2242,6 +2249,11 @@ function VirtualizedTimeline(props: {
       const delta = Math.abs(h - lastContentHeight);
       if (h === lastContentHeight) return;
       lastContentHeight = h;
+      // Scrolled up reading history: record the height so a later
+      // at-bottom return computes a sane delta, but never touch the
+      // scroll or schedule the enforce loop — the per-fire
+      // scrollTop writes were the flicker while streaming.
+      if (userScrollTop !== null && !userAtBottom) return;
       wheelActive = false;
       if (wheelTimeout) clearTimeout(wheelTimeout);
       // Initial-mount / chat-switch settling: rows are still measuring,
