@@ -167,84 +167,88 @@ export default function ChatSchedules(props: {
 
         <Show when={props.creating}>
           <form
-            class="flex flex-wrap items-center gap-2 rounded-md border border-accent bg-bg-1 px-2 py-1.5 text-[12px]"
+            class="flex flex-col gap-2 rounded-md border border-accent bg-bg-1 px-2.5 py-2 text-[12px]"
             onSubmit={create}
             data-testid="chat-schedule-form"
           >
-            <input
-              class="ag-input flex-1 min-w-[12rem]"
+            <textarea
+              class="ag-input resize-y min-h-[4.5rem] leading-snug"
+              rows={3}
               placeholder="Message to send"
               aria-label="Scheduled message"
               value={body() || props.draft()}
               onInput={(e) => setBody(e.currentTarget.value)}
               data-testid="chat-schedule-body"
             />
-            <div class="w-28 shrink-0">
-              <Select
-                value={mode()}
-                options={MODE_OPTIONS}
-                onChange={(v) => setMode(v as "every" | "at")}
-                ariaLabel="Schedule mode"
-                testId="chat-schedule-mode"
-                placement="top"
-              />
-            </div>
-            <Show
-              when={mode() === "every"}
-              fallback={
-                <input
-                  type="datetime-local"
-                  class="ag-input w-auto"
-                  aria-label="Send at"
-                  value={at()}
-                  onInput={(e) => setAt(e.currentTarget.value)}
-                  data-testid="chat-schedule-at"
-                />
-              }
-            >
-              <input
-                type="number"
-                min="1"
-                step="1"
-                class="ag-input w-16"
-                aria-label="Interval"
-                value={every()}
-                onInput={(e) => setEvery(Number(e.currentTarget.value) || 0)}
-                data-testid="chat-schedule-every"
-              />
+            <div class="flex flex-wrap items-center gap-2">
               <div class="w-28 shrink-0">
                 <Select
-                  value={unit()}
-                  options={UNIT_OPTIONS}
-                  onChange={(v) => setUnit(v as Unit)}
-                  ariaLabel="Interval unit"
-                  testId="chat-schedule-unit"
+                  value={mode()}
+                  options={MODE_OPTIONS}
+                  onChange={(v) => setMode(v as "every" | "at")}
+                  ariaLabel="Schedule mode"
+                  testId="chat-schedule-mode"
                   placement="top"
                 />
               </div>
-            </Show>
-            <button
-              type="submit"
-              class="ag-btn ag-btn-primary ag-btn-xs"
-              disabled={!message() || (oneTime() ? !atOk() : secs() < MIN_INTERVAL_SECS)}
-              title={
-                oneTime()
-                  ? "Pick a future time"
-                  : secs() < MIN_INTERVAL_SECS
-                    ? `Minimum is ${MIN_INTERVAL_SECS} seconds`
-                    : ""
-              }
-              data-testid="chat-schedule-save"
-            >
-              Schedule
-            </button>
-            <button
-              type="button"
-              class="ag-btn ag-btn-ghost ag-btn-xs"
-              onClick={() => props.onCloseCreate()}
-            >
-              Cancel
-            </button>
+              <Show
+                when={mode() === "every"}
+                fallback={
+                  <input
+                    type="datetime-local"
+                    class="ag-input w-auto"
+                    aria-label="Send at"
+                    value={at()}
+                    onInput={(e) => setAt(e.currentTarget.value)}
+                    data-testid="chat-schedule-at"
+                  />
+                }
+              >
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  class="ag-input w-16 shrink-0"
+                  aria-label="Interval"
+                  value={every()}
+                  onInput={(e) => setEvery(Number(e.currentTarget.value) || 0)}
+                  data-testid="chat-schedule-every"
+                />
+                <div class="w-28 shrink-0">
+                  <Select
+                    value={unit()}
+                    options={UNIT_OPTIONS}
+                    onChange={(v) => setUnit(v as Unit)}
+                    ariaLabel="Interval unit"
+                    testId="chat-schedule-unit"
+                    placement="top"
+                  />
+                </div>
+              </Show>
+              <div class="flex-1" />
+              <button
+                type="button"
+                class="ag-btn ag-btn-ghost ag-btn-xs"
+                onClick={() => props.onCloseCreate()}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                class="ag-btn ag-btn-primary ag-btn-xs"
+                disabled={!message() || (oneTime() ? !atOk() : secs() < MIN_INTERVAL_SECS)}
+                title={
+                  oneTime()
+                    ? "Pick a future time"
+                    : secs() < MIN_INTERVAL_SECS
+                      ? `Minimum is ${MIN_INTERVAL_SECS} seconds`
+                      : ""
+                }
+                data-testid="chat-schedule-save"
+              >
+                Schedule
+              </button>
+            </div>
           </form>
         </Show>
         <Show when={err()}>
