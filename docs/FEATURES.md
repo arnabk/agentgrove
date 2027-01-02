@@ -17,7 +17,7 @@ What you can do with AgentGrove today. This is a current-state reference, not a 
 - **Pull latest from remote** — fast-forward the main repo's current branch (`git pull --ff-only`) from the project menu; never a surprise merge commit.
 - **Change branch** — switch the main repo to another branch, or create one off HEAD, from the project menu.
 - **Merge latest from base** — fetch and merge `origin/<base_ref>` into a worktree branch; conflicts abort cleanly and are surfaced, never left half-merged.
-- **Collision-free celestial names** — worktrees get unique star, planet, and galaxy names from a pool of 260+ real names; deleted names can be revisited without confusing them with live branches.
+- **Collision-free celestial names** — worktrees get unique star, planet, and galaxy names from a pool of 260+ real names; the dialog pre-fills a unique name and never reuses an existing branch.
 - **Pre/post scripts** — run setup commands such as `pnpm install` with live console output.
 - **Worktree history** — soft-deleted worktrees can be searched and restored, with chat recovery.
 - **Branch switching and rename** — switch branches with a picker or rename a worktree's git branch without leaving the app.
@@ -26,7 +26,7 @@ What you can do with AgentGrove today. This is a current-state reference, not a 
 - **PR Center** — searchable open PRs/MRs with color-coded age, author, review, and check status; open on GitHub/GitLab or close with confirmation.
 - **Branch Center** — searchable local branches with last commit, upstream, current-branch protection, and age; delete branches with confirmation.
 - **Ticket integration** — GitHub and GitLab issues with search, copy/open actions, and "Work on this" to create a worktree, assign the ticket, and move it to In Progress.
-- **ClickUp panel and filters** — global ClickUp tasks with search, status/priority/label chips, lazy loading, and worktree creation in any repo; filter by list, assignee, and status with paginated, TTL-cached data.
+- **ClickUp panel and filters** — global ClickUp tasks with search, status/priority/label chips, lazy loading, and worktree creation in any repo; filter by list, assignee, and status with paginated, TTL-cached data. Connect with an API key in Settings → Integrations.
 - **Worktree status badges** — `creating` and `pre_script` states are visible inline; failed pre-scripts remove the invalid worktree, branch, and record automatically.
 - **Galaxy Map** — a zoomable map of current and deleted worktree names, including repeat-visit counts.
 - **VSCode-style git diff** — staged/unstaged groups with an inline CodeMirror merge view, theme-aware highlights, gutter ticks, intra-line token marks, and collapsed-lines pills.
@@ -59,7 +59,7 @@ What you can do with AgentGrove today. This is a current-state reference, not a 
 
 ## AI Chat
 
-- **Multi-provider** — Claude, opencode, Kimi (including kimi-code v2), Codex, and Kiro through the CLIs you already authenticate.
+- **Multi-provider** — Claude, opencode, Kimi (including kimi-code v2), Codex, and Kiro through the CLIs you already authenticate. Agent chat runs on Linux and macOS; the agent CLIs are not supported on Windows yet.
 - **Live model discovery** — provider catalogs come from live endpoints and CLIs, with cache, manual refresh, and human-readable display names in model pickers.
 - **Switch provider mid-chat** — change provider, model, and effort from chat settings.
 - **Default provider/model** — choose the agent and model that new chats start with.
@@ -79,7 +79,7 @@ What you can do with AgentGrove today. This is a current-state reference, not a 
 - **Prompt revert** — ask AI to undo the file changes a specific prompt produced.
 - **Delete from point** — truncate the conversation from any prompt onward.
 - **`/compact`** — summarize the conversation and start a fresh provider session in place across supported providers.
-- **Session resume and recovery** — provider-specific resume support with recent-context fallback; opencode recovery does not rely on the removed directory flag.
+- **Session resume and recovery** — Claude `--resume`, opencode `--session`, Kimi `--session`, and Codex `exec resume`; stale opencode sessions retry with recent context and show "Retrying with fresh context…".
 - **Slash commands** — `/` menu with provider commands and user-defined prompt templates.
 - **PR detection** — auto-detect GitHub PR URLs in agent output and show a PR badge.
 - **Auto-approve tools** — global default with per-chat override.
@@ -133,7 +133,7 @@ What you can do with AgentGrove today. This is a current-state reference, not a 
 Open the same URL on a phone for a shell built for the smaller screen. The viewport chooses it automatically; override with `?ui=mobile`, `?ui=desktop`, or `?ui=auto`, or use Settings.
 
 - **Lightweight** — desktop CodeMirror and xterm dependencies do not download; the full chat composer loads only when a conversation opens.
-- **Navigation** — projects and worktrees in a slide-over drawer, plus bottom tabs for Chats, Team, Notes, and Settings.
+- **Navigation** — projects and worktrees in a slide-over drawer with worktree create, rename, and delete, plus bottom tabs for Chats, Team, Notes, and Settings.
 - **Full AI chat** — streaming replies, thinking traces, collapsed tool activity, attachments, voice dictation, and the same composer behavior as desktop.
 - **Chat brief and navigation** — compact resume context, collapse persistence, request outline, and jump-to-request navigation without horizontal overflow.
 - **Visible queued messages** — busy sends appear in a compact queue with 44px+ Send now controls.
@@ -199,9 +199,9 @@ Open the same URL on a phone for a shell built for the smaller screen. The viewp
 - **Off by default** — no login; the server trusts whoever reaches the loopback socket.
 - **Loopback-first networking** — development listens on `127.0.0.1` by default; network exposure is an explicit choice.
 - **Google sign-in** — set `AGENTGROVE_GOOGLE_CLIENT_ID` and `AGENTGROVE_GOOGLE_CLIENT_SECRET` to require login with server-side OAuth.
-- **Access control** — restrict by domain and/or exact email.
+- **Access control** — restrict by domain (`AGENTGROVE_AUTH_ALLOWED_DOMAINS`) and/or exact email (`AGENTGROVE_AUTH_ALLOWED_EMAILS`).
 - **Stateless sessions** — an AEAD-sealed session cookie signed with the machine-bound keyring; no session table.
-- **Remote access via tunnel** — the dev server proxies API and WebSocket traffic, with its file route restricted from leaking the state directory.
+- **Remote access via tunnel** — the dev server proxies API and WebSocket traffic, with its file route restricted from leaking the state directory ([guide](./guides/local-dev.md#reaching-the-dev-ui-from-another-host-tunnel--reverse-proxy)).
 - See [`docs/SECURITY.md`](./SECURITY.md#google-login-optional) for setup and the Google Cloud Console redirect URI.
 
 ## Developer Experience
