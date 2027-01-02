@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="600" viewBox="0 0 1600 600" role="img" aria-labelledby="title desc">
+  <title id="title">AgentGrove — isolated worktrees, one calm command center</title>
+  <desc id="desc">Purple AgentGrove cube logo beside the product name and a short local-first workspace tagline.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#10111f" />
+      <stop offset="0.55" stop-color="#151126" />
+      <stop offset="1" stop-color="#0c1b25" />
+    </linearGradient>
+    <radialGradient id="glow" cx="0.2" cy="0.45" r="0.72">
+      <stop offset="0" stop-color="#7c5cff" stop-opacity="0.28" />
+      <stop offset="1" stop-color="#7c5cff" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="cube" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a996ff" />
+      <stop offset="1" stop-color="#6c4ff4" />
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="600" rx="36" fill="url(#bg)" />
+  <rect width="1600" height="600" rx="36" fill="url(#glow)" />
+  <g opacity="0.15" stroke="#9d8cff" stroke-width="2" fill="none">
+    <path d="M1240 78 1320 124 1320 216 1240 262 1160 216 1160 124Z" />
+    <path d="m1240 170-80-46m80 46 80-46m-80 46v92" />
+    <path d="M1430 330 1482 360 1482 420 1430 450 1378 420 1378 360Z" />
+    <path d="m1430 390-52-30m52 30 52-30m-52 30v60" />
+    <path d="M1210 382 1278 422 1278 502 1210 542 1142 502 1142 422Z" />
+    <path d="m1210 462-68-40m68 40 68-40m-68 40v80" />
+  </g>
+  <g transform="translate(118 150)">
+    <rect width="300" height="300" rx="72" fill="#1a1625" stroke="#7c5cff" stroke-opacity="0.3" stroke-width="3" />
+    <g transform="translate(46 42) scale(8.55)" fill="none" stroke="url(#cube)" stroke-width="1.5" stroke-linejoin="round">
+      <path d="M12 4 5 8v8l7 4 7-4V8l-7-4Z" />
+      <path d="M12 12 5 8m7 4 7-4m-7 4v8" />
+    </g>
+  </g>
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <text x="480" y="245" fill="#f5f3ff" font-size="104" font-weight="750" letter-spacing="-4">AgentGrove</text>
+    <text x="486" y="326" fill="#c8c2dc" font-size="35" font-weight="400">Isolated worktrees. One calm command center.</text>
+    <text x="488" y="405" fill="#a996ff" font-size="21" font-weight="650" letter-spacing="4">AI AGENTS  •  GIT WORKTREES  •  LOCAL-FIRST</text>
+    <g transform="translate(486 455)">
+      <rect width="184" height="48" rx="24" fill="#7c5cff" fill-opacity="0.16" stroke="#7c5cff" stroke-opacity="0.55" />
+      <text x="92" y="32" text-anchor="middle" fill="#d8d0ff" font-size="20" font-weight="600">MIT LICENSE</text>
+      <rect x="202" width="214" height="48" rx="24" fill="#56d8c0" fill-opacity="0.08" stroke="#56d8c0" stroke-opacity="0.35" />
+      <text x="309" y="32" text-anchor="middle" fill="#a9ecdc" font-size="20" font-weight="600">DESKTOP + MOBILE</text>
+    </g>
+  </g>
+</svg>
