@@ -663,7 +663,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   listProjectChats: (projectId: string) =>
-    req<Chat[]>(`/api/projects/${encodeURIComponent(projectId)}/chats`),
+    req<Chat[]>(`/api/projects/${encodeURIComponent(projectId)}/chats?summary=true`),
   /** Cmd+P fuzzy file search across the active project's tree.
    *  First call triggers the BE's lazy index scan (parallel walker,
    *  ignores gitignored paths). Returns hits sorted best-score-first
@@ -838,11 +838,11 @@ export const api = {
    *  thumbnails / previews in the chat input). */
   uploadRawUrl: (id: string) => `${baseUrl()}/api/uploads/${encodeURIComponent(id)}/raw`,
   /** Raw PDF bytes for the browser's built-in viewer (iframe src). */
-  pdfRawUrl: (path: string) => `${baseUrl()}/api/editor/raw?path=${encodeURIComponent(path)}`,
+  rawFileUrl: (path: string) => `${baseUrl()}/api/editor/raw?path=${encodeURIComponent(path)}`,
   /** Raw DOCX bytes, converted to HTML in the browser for viewing. */
   async docxBytes(path: string): Promise<ArrayBuffer> {
     const init: RequestInit = authEnabled ? { credentials: "include" } : {};
-    const res = await fetch(api.pdfRawUrl(path), init);
+    const res = await fetch(api.rawFileUrl(path), init);
     if (res.status === 401) {
       redirectToLogin();
       throw new ApiError(401, "unauthenticated");

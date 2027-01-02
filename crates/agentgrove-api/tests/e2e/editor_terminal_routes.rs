@@ -89,6 +89,52 @@ async fn editor_raw_serves_pdf_bytes_and_refuses_other_files() {
 }
 
 #[tokio::test]
+async fn editor_raw_serves_image_bytes() {
+    let h = BeHarness::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("pixel.PNG");
+    let bytes: &[u8] = b"\x89PNG\r\n\x1a\n\x00binary";
+    std::fs::write(&png, bytes).unwrap();
+    let raw = format!(
+        "/api/editor/raw?path={}",
+        urlencoding::encode(&png.to_string_lossy())
+    );
+
+    let r = h.get_auth(&raw).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "image/png");
+    assert_eq!(
+        r.headers()["content-disposition"],
+        "inline; filename=\"pixel.PNG\""
+    );
+    assert_eq!(r.bytes().await.unwrap().as_ref(), bytes);
+}
+
+#[tokio::test]
+async fn editor_raw_svg_disables_scripts_and_external_resources() {
+    let h = BeHarness::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let svg = dir.path().join("active.svg");
+    std::fs::write(
+        &svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><script>fetch('/api/chats')</script><image href="https://example.com/track.png"/></svg>"#,
+    )
+    .unwrap();
+    let raw = format!(
+        "/api/editor/raw?path={}",
+        urlencoding::encode(&svg.to_string_lossy())
+    );
+
+    let r = h.get_auth(&raw).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "image/svg+xml");
+    let csp = r.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("default-src 'none'"), "csp: {csp}");
+    assert!(csp.contains("script-src 'none'"), "csp: {csp}");
+    assert!(csp.contains("img-src data:"), "csp: {csp}");
+}
+
+#[tokio::test]
 async fn editor_delete_file_removes_it() {
     let h = BeHarness::start().await;
     let dir = tempfile::tempdir().unwrap();

@@ -13,12 +13,14 @@ import { declareMemorySource, recordMemoryUsage } from "@/core/lib/memory";
 import { selectedFilePath } from "@/core/stores/app";
 import Markdown from "@/ui/Markdown";
 import DocxView from "@/ui/DocxView";
+import ImageView from "@/ui/ImageView";
 
 const isMarkdown = (p: string | null) => !!p && /\.(md|markdown|mdx)$/i.test(p);
 const isPdf = (p: string | null) => !!p && /\.pdf$/i.test(p);
 const isDocx = (p: string | null) => !!p && /\.docx$/i.test(p);
+const isImage = (p: string | null) => !!p && /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i.test(p);
 /** Binary documents shown by a viewer, never loaded as text. */
-const isViewerOnly = (p: string | null) => isPdf(p) || isDocx(p);
+const isViewerOnly = (p: string | null) => isPdf(p) || isDocx(p) || isImage(p);
 /** Remembered Preview/Edit choice for markdown files (default: preview). */
 const MD_MODE_KEY = "ag-md-mode";
 
@@ -375,12 +377,15 @@ export default function EditorPane() {
           <iframe
             class="absolute inset-0 w-full h-full border-0 bg-bg"
             title={`PDF: ${openPath()}`}
-            src={api.pdfRawUrl(openPath()!)}
+            src={api.rawFileUrl(openPath()!)}
             data-testid="editor-pdf-view"
           />
         </Show>
         <Show when={isDocx(openPath())}>
           <DocxView path={openPath()!} />
+        </Show>
+        <Show when={isImage(openPath())}>
+          <ImageView path={openPath()!} />
         </Show>
         <Show when={showPreview()}>
           <div class="absolute inset-0 overflow-auto bg-bg" data-testid="editor-md-view">

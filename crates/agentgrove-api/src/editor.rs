@@ -94,13 +94,13 @@ pub async fn read(
     }))
 }
 
-/// `GET /api/editor/raw?path=<abs>` — raw bytes of a PDF (shown by the
-/// browser's built-in viewer) or a DOCX (converted to HTML in the FE).
-/// Limited to those extensions so this can't fetch arbitrary binaries.
+/// `GET /api/editor/raw?path=<abs>` — raw bytes for browser-rendered
+/// documents and images. Limited to known viewer extensions so this
+/// endpoint never becomes a generic binary download.
 pub async fn raw(
     Query(q): Query<ReadQuery>,
 ) -> Result<impl axum::response::IntoResponse, (StatusCode, String)> {
-    use axum::http::header;
+    use axum::{http::header, response::IntoResponse as _};
     let path = PathBuf::from(&q.path);
     if !path.is_absolute() {
         return Err((StatusCode::BAD_REQUEST, "path must be absolute".into()));
@@ -112,10 +112,18 @@ pub async fn raw(
     let content_type = match ext.as_deref() {
         Some("pdf") => "application/pdf",
         Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
+        Some("bmp") => "image/bmp",
+        Some("ico") => "image/x-icon",
+        Some("svg") => "image/svg+xml",
         _ => {
             return Err((
                 StatusCode::BAD_REQUEST,
-                "only .pdf and .docx files are served raw".into(),
+                "only supported document and image files are served raw".into(),
             ))
         }
     };
@@ -136,7 +144,7 @@ pub async fn raw(
         .filter(|c| c.is_ascii() && !c.is_ascii_control() && *c != '"' && *c != '\\')
         .collect();
     let disposition = format!("inline; filename=\"{name}\"");
-    Ok((
+    let mut response = (
         [
             (header::CONTENT_TYPE, content_type.to_string()),
             (header::CONTENT_DISPOSITION, disposition),
@@ -155,7 +163,20 @@ pub async fn raw(
             ),
         ],
         bytes,
-    ))
+    )
+        .into_response();
+    if ext.as_deref() == Some("svg") {
+        // SVG is active XML when opened directly. Keep it renderable in
+        // the image viewer without allowing same-origin scripts, network
+        // requests, or external images/fonts on direct navigation.
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            header::HeaderValue::from_static(
+                "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:",
+            ),
+        );
+    }
+    Ok(response)
 }
 
 pub async fn write_file(
