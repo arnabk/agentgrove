@@ -7,6 +7,24 @@
   "engines": {
     "node": ">=20"
   },
+  "pnpm": {
+    "overrides": {
+      "vite": "^6.4.6",
+      "tinypool": "^2.1.2",
+      "cross-spawn": "^7.1.1",
+      "form-data": "^4.0.6",
+      "linkify-it": "^5.0.2",
+      "markdown-it": "^14.3.3",
+      "prosemirror-view": "^1.42.3",
+      "prosemirror-model": "^1.26.0",
+      "ws": "^8.23.4",
+      "js-yaml": "^4.3.3",
+      "nanoid": "^3.3.18",
+      "browserslist": "^4.28.7",
+      "postcss": "^8.5.18",
+      "source-map-js": "^1.2.2"
+    }
+  },
   "scripts": {
     "build": "pnpm -r --filter ./apps/* build",
     "dev": "pnpm --filter @agentgrove/web dev",

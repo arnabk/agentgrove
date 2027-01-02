@@ -43,10 +43,10 @@
     "@tiptap/starter-kit": "^2.10.4",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
-    "dompurify": "^3.4.5",
+    "dompurify": "^3.5.3",
     "mammoth": "1.13.0",
     "marked": "^18.0.4",
-    "solid-js": "^1.9.3",
+    "solid-js": "^1.9.21",
     "tiptap-extension-global-drag-handle": "^0.1.18",
     "tiptap-markdown": "^0.9.0"
   },
@@ -59,17 +59,17 @@
     "@types/node": "^22.10.1",
     "@typescript-eslint/eslint-plugin": "^8.18.0",
     "@typescript-eslint/parser": "^8.18.0",
-    "@vitest/coverage-v8": "^2.1.8",
+    "@vitest/coverage-v8": "^3.2.7",
     "autoprefixer": "^10.4.20",
     "eslint": "^9.16.0",
     "eslint-plugin-solid": "^0.14.4",
     "jsdom": "^25.0.1",
-    "postcss": "^8.4.49",
+    "postcss": "^8.5.35",
     "prettier": "^3.4.2",
     "tailwindcss": "^3.4.16",
     "typescript": "^5.7.2",
-    "vite": "^5.4.11",
+    "vite": "^6.4.6",
     "vite-plugin-solid": "^2.11.0",
-    "vitest": "^2.1.8"
+    "vitest": "^3.2.7"
   }
 }
