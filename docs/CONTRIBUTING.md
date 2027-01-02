@@ -146,9 +146,10 @@ review, on the same footing as tests. See
 
 What "docs" means depends on the change:
 
-- **A user-visible feature** → update the feature list in the root
-  [`README.md`](../README.md). The README is the single source of truth
-  for the feature catalog (there is no `docs/features.md`). Add the
+- **A user-visible feature** → update
+  [`docs/FEATURES.md`](./FEATURES.md), the single source of truth for
+  the feature catalog. The root [`README.md`](../README.md) is a short
+  overview; change it only when a headline feature changes. Add the
   feature to the most fitting section (Git & Worktrees, AI Chat, etc.)
   in the same one-line `**Name** — description` style as its neighbours.
 - **A new HTTP route or API shape** → update the relevant page under
@@ -192,8 +193,8 @@ write the failing test first, then the code. CI runs
    must fail on `main`.
 3. Implement the smallest change that makes them pass.
 4. Add more tests as edge cases surface.
-5. **Update docs** — at minimum add the feature to the root README
-   feature list; add/adjust an ADR or architecture page if the change
+5. **Update docs** — at minimum add the feature to
+   [`docs/FEATURES.md`](./FEATURES.md); add/adjust an ADR or architecture page if the change
    is structural. See [Docs are mandatory](#docs-are-mandatory).
 6. Open a PR. Fill the template **including the Tests section**. Ensure
    all checks pass.
@@ -212,7 +213,7 @@ Checklist:
 5. If user-visible: add a Playwright spec under `apps/web/e2e/`.
 6. Update OpenAPI annotations (when we generate clients, this matters).
 7. **Update docs** — note the new route/behavior in the relevant
-   `docs/architecture/` page, and the README feature list if
+   `docs/architecture/` page, and `docs/FEATURES.md` if
    user-visible. See [Docs are mandatory](#docs-are-mandatory).
 
 ## Adding an agent provider
@@ -226,7 +227,7 @@ Checklist:
    fixture that exercises chat → prompt → streamed events.
 6. **Update docs** — add the provider to
    [docs/guides/agent-providers.md](./guides/agent-providers.md) and the
-   README "Multi-provider" line. If the CLI's stream format is unusual,
+   `docs/FEATURES.md` "Multi-provider" line. If the CLI's stream format is unusual,
    record the event shapes you translate. See
    [Docs are mandatory](#docs-are-mandatory).
 

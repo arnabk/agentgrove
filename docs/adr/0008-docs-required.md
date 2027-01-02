@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-09-08
+- Amended: 2027-01-02 (feature catalog moved to `docs/FEATURES.md`)
 
 ## Context
 
@@ -20,9 +21,10 @@ We already enforce that every behavior change ships with tests
 
 - Every PR that adds or changes user-visible behavior must add or update
   documentation in the same PR, enforced by review.
-- The root [`README.md`](../../README.md) is the single feature catalog.
-  There is no `docs/features.md` (it was intentionally removed); new
-  user-visible features are added to the README feature list.
+- [`docs/FEATURES.md`](../FEATURES.md) is the single feature catalog; new
+  user-visible features are added there. The root
+  [`README.md`](../../README.md) is a short overview that links to it.
+  (Until 2027-01-02 the README itself held the catalog.)
 - Structural or hard-to-reverse decisions (new dependency, new agent
   provider, storage/format change, cross-cutting pattern) get an ADR
   under `docs/adr/`, linked from `docs/README.md`.
@@ -36,8 +38,8 @@ We already enforce that every behavior change ships with tests
 
 ## Consequences
 
-- Docs stay in lock-step with the code; the README always reflects what
-  the app can do.
+- Docs stay in lock-step with the code; the feature catalog always reflects
+  what the app can do.
 - Slightly higher PR friction, consistent with the existing tests-are-
   mandatory bar.
 - Reviewers have a clear, citable rule to send back behavior changes
