@@ -2,6 +2,8 @@
 
 Single source of truth. Root [`README.md`](../README.md) only points here.
 
+**[Full feature tour →](./FEATURES.md)**
+
 ## Index
 
 - Architecture
