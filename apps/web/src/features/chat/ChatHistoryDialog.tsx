@@ -11,12 +11,16 @@ interface Props {
 
 export default function ChatHistoryDialog(props: Props) {
   const [query, setQuery] = createSignal("");
+  const [showDeleted, setShowDeleted] = createSignal(false);
   const [items, setItems] = createSignal<Chat[]>([]);
   const [loading, setLoading] = createSignal(false);
   const [err, setErr] = createSignal<string | null>(null);
   const [busyId, setBusyId] = createSignal<string | null>(null);
 
+  let refreshGeneration = 0;
   async function refresh() {
+    const generation = ++refreshGeneration;
+    const deleted = showDeleted();
     setLoading(true);
     setErr(null);
     try {
@@ -25,13 +29,28 @@ export default function ChatHistoryDialog(props: Props) {
       };
       if (props.worktreeId) params.worktreeId = props.worktreeId;
       const q = query().trim();
-      if (q) params.q = q;
-      const list = await api.listChatHistory(params);
-      setItems(list);
+      let nextItems: Chat[];
+      if (deleted) {
+        if (q) params.q = q;
+        nextItems = await api.listChatHistory(params);
+      } else {
+        const needle = q.toLowerCase();
+        const scope = props.worktreeId ?? null;
+        const list = await api.listProjectChats(props.projectId);
+        nextItems = list
+          .filter(
+            (chat) =>
+              (chat.worktree_id ?? null) === scope &&
+              (!needle || chat.title.toLowerCase().includes(needle)),
+          )
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      }
+      if (generation !== refreshGeneration || deleted !== showDeleted()) return;
+      setItems(nextItems);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      if (generation === refreshGeneration) setErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (generation === refreshGeneration) setLoading(false);
     }
   }
 
@@ -40,6 +59,7 @@ export default function ChatHistoryDialog(props: Props) {
   let timer: number | undefined;
   createEffect(() => {
     query();
+    showDeleted();
     clearTimeout(timer);
     timer = setTimeout(() => void refresh(), 300) as unknown as number;
   });
@@ -59,18 +79,23 @@ export default function ChatHistoryDialog(props: Props) {
     }
   }
 
+  function open(chat: Chat) {
+    addChatTab({ id: chat.id, title: chat.title });
+    props.onClose();
+  }
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Chat history"
+      aria-label="Chats"
       class="fixed inset-0 z-50 flex items-center justify-center p-4"
       data-testid="chat-history-dialog"
     >
       <div class="absolute inset-0 bg-black/60" onClick={() => props.onClose()} />
       <div class="relative w-full max-w-lg rounded-xl border border-border bg-bg-1 shadow-2xl overflow-hidden flex flex-col max-h-[70vh]">
         <header class="flex items-center justify-between px-5 py-3 border-b border-border">
-          <h2 class="text-[15px] font-semibold tracking-tight">Chat history</h2>
+          <h2 class="text-[15px] font-semibold tracking-tight">Chats</h2>
           <button
             type="button"
             class="ag-btn ag-btn-ghost ag-btn-icon"
@@ -87,6 +112,35 @@ export default function ChatHistoryDialog(props: Props) {
             </svg>
           </button>
         </header>
+
+        <div class="flex gap-2 px-5 pt-3">
+          <button
+            type="button"
+            class="ag-btn ag-btn-sm"
+            classList={{ "ag-btn-primary": !showDeleted(), "ag-btn-ghost": showDeleted() }}
+            aria-pressed={!showDeleted()}
+            onClick={() => {
+              setItems([]);
+              setShowDeleted(false);
+            }}
+            data-testid="chat-active-tab"
+          >
+            Active
+          </button>
+          <button
+            type="button"
+            class="ag-btn ag-btn-sm"
+            classList={{ "ag-btn-primary": showDeleted(), "ag-btn-ghost": !showDeleted() }}
+            aria-pressed={showDeleted()}
+            onClick={() => {
+              setItems([]);
+              setShowDeleted(true);
+            }}
+            data-testid="chat-deleted-tab"
+          >
+            Deleted
+          </button>
+        </div>
 
         <div class="px-5 py-3 border-b border-border">
           <input
@@ -109,7 +163,7 @@ export default function ChatHistoryDialog(props: Props) {
               <p class="text-center text-[12.5px] text-fg-subtle py-6">Loading…</p>
             </Show>
             <p class="text-center text-[12.5px] text-fg-subtle py-6 italic">
-              No deleted chats found.
+              {showDeleted() ? "No deleted chats found." : "No active chats found."}
             </p>
           </Show>
 
@@ -131,11 +185,16 @@ export default function ChatHistoryDialog(props: Props) {
                   <button
                     type="button"
                     class="ag-btn ag-btn-primary ag-btn-sm shrink-0"
-                    disabled={busyId() === chat.id}
-                    onClick={() => void restore(chat.id)}
-                    data-testid={`chat-history-restore-${chat.id}`}
+                    disabled={showDeleted() && busyId() === chat.id}
+                    onClick={() => {
+                      if (showDeleted()) void restore(chat.id);
+                      else open(chat);
+                    }}
+                    data-testid={
+                      showDeleted() ? `chat-history-restore-${chat.id}` : `chat-open-${chat.id}`
+                    }
                   >
-                    Restore
+                    {showDeleted() ? "Restore" : "Open"}
                   </button>
                 </li>
               )}

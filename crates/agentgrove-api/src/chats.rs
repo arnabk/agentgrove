@@ -457,12 +457,27 @@ pub struct AddPromptBody {
 
 // ---- project-scoped routes ---------------------------------------------
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ListProjectChatsQuery {
+    /// Return chat metadata with an empty `prompts` array. Keeps the
+    /// legacy full response available for older clients.
+    #[serde(default)]
+    pub summary: bool,
+}
+
 pub async fn list_for_project_handler(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<ListProjectChatsQuery>,
 ) -> Json<Vec<ChatRecord>> {
     let reg = state.chats.read().await;
-    Json(reg.list_for_project(&project_id, None))
+    let mut chats = reg.list_for_project(&project_id, None);
+    if q.summary {
+        for chat in &mut chats {
+            chat.prompts.clear();
+        }
+    }
+    Json(chats)
 }
 
 pub async fn create_for_project_handler(
@@ -881,18 +896,15 @@ pub async fn restore_chat(
             StatusCode::NOT_FOUND,
             format!("chat {id} not found or not deleted"),
         ))?;
-    let rec = ChatRecord {
-        id: row.id,
-        project_id: row.project_id,
-        worktree_id: row.worktree_id,
-        title: row.title,
-        provider: row.provider,
-        model: row.model,
-        created_at: row.created_at,
-        prompts: Vec::new(),
-        session_id: row.session_id,
-        effort: row.effort,
-    };
+    let prompts = state
+        .chat_store
+        .list_prompts(&id, None, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")))?
+        .into_iter()
+        .filter_map(prompt_from_store_row)
+        .collect();
+    let rec = chat_from_store_row(row, prompts);
     state.chats.write().await.ingest_chat(rec.clone());
     Ok(Json(rec))
 }

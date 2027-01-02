@@ -23,8 +23,10 @@ import ChatSchedules from "@/shells/desktop/ChatSchedules";
 import QueueTimeline from "@/shells/desktop/QueueTimeline";
 import Select from "@/ui/Select";
 import ChatSettingsDialog from "@/features/chat/ChatSettingsDialog";
+import ChatBrief from "@/features/chat/ChatBrief";
 import { confirm } from "@/ui/dialog";
 import Markdown from "@/ui/Markdown";
+import Logo from "@/ui/Logo";
 
 import ChatComposer, { type ChatComposerHandle } from "@/ui/ChatComposer";
 import MicButton from "@/ui/MicButton";
@@ -52,7 +54,6 @@ import {
   getChatDraft,
   pendingChatInjection,
   selectedChatId,
-  setBusyChats,
   setChatDraft,
   setPendingChatInjection,
   setScopeChats,
@@ -73,23 +74,22 @@ import {
  * are dropped on backfill if needed.
  */
 
+// Shared across pane mounts: returning to a recent chat must not lose its
+// context just because another chat temporarily owned the active pane.
+const chatViewCache = new Map<string, { view: ChatView; prompts: Prompt[]; atStart: boolean }>();
+const CHAT_CACHE_MAX = 12;
+function cacheChatView(id: string, view: ChatView, prompts: Prompt[], atStart: boolean) {
+  chatViewCache.delete(id); // refresh LRU position
+  chatViewCache.set(id, { view, prompts, atStart });
+  while (chatViewCache.size > CHAT_CACHE_MAX) {
+    const oldest = chatViewCache.keys().next().value;
+    if (oldest === undefined) break;
+    chatViewCache.delete(oldest);
+  }
+}
+
 export default function ChatPane() {
   const [chatStore, setChatStore] = createStore<ChatStore>(freshChatStore());
-  // Last-loaded view per chat id, so switching back to a recently-seen
-  // chat paints instantly instead of flashing the previous chat's
-  // timeline (or blank) until `getChat` resolves. Bounded so the cache
-  // can't itself leak: we keep the most-recently-used handful of chats.
-  const chatViewCache = new Map<string, { view: ChatView; prompts: Prompt[]; atStart: boolean }>();
-  const CHAT_CACHE_MAX = 12;
-  function cacheChatView(id: string, view: ChatView, prompts: Prompt[], atStart: boolean) {
-    chatViewCache.delete(id); // refresh LRU position
-    chatViewCache.set(id, { view, prompts, atStart });
-    while (chatViewCache.size > CHAT_CACHE_MAX) {
-      const oldest = chatViewCache.keys().next().value;
-      if (oldest === undefined) break;
-      chatViewCache.delete(oldest);
-    }
-  }
   const [input, setInput] = createSignal("");
   /** Imperative handle to the rich composer. Used by slash-menu
    *  apply, prompt-picker insert, file-paths append, and the
@@ -205,6 +205,9 @@ export default function ChatPane() {
   const scope = () => currentScope();
   const tabs = () => scope()?.tabs.filter((t) => t.kind === "chat") ?? [];
   const activeId = () => selectedChatId();
+  const [jumpToPromptId, setJumpToPromptId] = createSignal<string | null>(null);
+  const [loadingChat, setLoadingChat] = createSignal(Boolean(activeId()));
+  let chatLoadSeq = 0;
 
   // ---- Inline queue (rendered at the bottom of the timeline) --------
   // The queue used to live in the right sidebar; it now sits in the
@@ -525,6 +528,7 @@ export default function ChatPane() {
           id: t.id,
           title: beById.get(t.id)!.title,
           ...(t.draft ? { draft: t.draft } : {}),
+          ...(t.pinned ? { pinned: true } : {}),
         }));
       setScopeChats(reconciled, key);
     } catch (e) {
@@ -538,6 +542,8 @@ export default function ChatPane() {
   function paintFromCache(id: string): boolean {
     const cached = chatViewCache.get(id);
     if (!cached) return false;
+    chatLoadSeq += 1;
+    setLoadingChat(false);
     setChatStore({
       ...freshChatStore(),
       view: cached.view,
@@ -551,11 +557,14 @@ export default function ChatPane() {
    *  `hadCache` is true we're refreshing behind an already-painted
    *  cached view, so we don't blank the store first (no flash). */
   async function loadChat(hadCache = false) {
+    const mine = ++chatLoadSeq;
     const id = activeId();
     if (!id) {
+      setLoadingChat(false);
       setChatStore(freshChatStore());
       return;
     }
+    setLoadingChat(!hadCache);
     // Only blank to fresh when we have nothing cached to show — avoids
     // the "old chat lingers then swaps" stutter on switch.
     if (!hadCache) setChatStore(freshChatStore());
@@ -577,6 +586,8 @@ export default function ChatPane() {
       cacheChatView(id, view, view.prompts, atStart);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (mine === chatLoadSeq) setLoadingChat(false);
     }
   }
 
@@ -930,30 +941,6 @@ export default function ChatPane() {
     // nothing to show yet (first view of this chat).
     if (!hadCache) void loadChat(false);
     setInput(id ? getChatDraft(id) : "");
-  });
-
-  // Maintain the global busyChats signal so the TabStrip (and any
-  // other global UI) can show which chats have an in-flight turn —
-  // even when the user is viewing a different tab. Without this,
-  // switching away from a chat during a long silent turn makes it
-  // look like nothing is happening.
-  createEffect(() => {
-    const id = activeId();
-    const busy = isStreaming();
-    if (!id) return;
-    setBusyChats((prev) => {
-      const next = new Set(prev);
-      if (busy) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-    onCleanup(() => {
-      setBusyChats((prev) => {
-        const next = new Set(prev);
-        next.delete(id!);
-        return next;
-      });
-    });
   });
 
   // Report this chat's memory footprint to the global registry. The
@@ -1530,6 +1517,17 @@ export default function ChatPane() {
         </header>
       </Show>
 
+      <Show when={activeId() && chat() && chatStore.prompts.length > 0}>
+        <ChatBrief
+          chatId={activeId()!}
+          title={chat()!.title}
+          prompts={chatStore.prompts}
+          liveTokens={chatStore.liveTokens}
+          streaming={isStreaming()}
+          onJump={setJumpToPromptId}
+        />
+      </Show>
+
       {/*
         Chat body: a horizontal split with the timeline + composer
         on the left and the queue dock as an optional right column.
@@ -1557,19 +1555,35 @@ export default function ChatPane() {
               </div>
             }
           >
-            <VirtualizedTimeline
-              prompts={chatStore.prompts}
-              liveTokens={chatStore.liveTokens}
-              liveThinking={chatStore.liveThinking}
-              atStart={chatStore.atStart}
-              loadingOlder={chatStore.loadingOlder}
-              onLoadOlder={() => void loadOlder()}
-              onRevert={(p) => void revert(p)}
-              onFork={(p) => void forkFromPrompt(p)}
-              onResend={(p) => void resendPrompt(p)}
-              onRetry={(p) => void retryPrompt(p)}
-              onTruncate={(p) => void truncateFromPrompt(p)}
-            />
+            <Show
+              when={!loadingChat()}
+              fallback={
+                <div
+                  class="flex-1 flex flex-col items-center justify-center gap-3 text-[12.5px] text-fg-subtle"
+                  role="status"
+                  data-testid="chat-loading"
+                >
+                  <Logo class="h-7 w-7 ag-loader-spin text-accent" />
+                  <span>Loading chat…</span>
+                </div>
+              }
+            >
+              <VirtualizedTimeline
+                prompts={chatStore.prompts}
+                liveTokens={chatStore.liveTokens}
+                liveThinking={chatStore.liveThinking}
+                atStart={chatStore.atStart}
+                loadingOlder={chatStore.loadingOlder}
+                jumpToPromptId={jumpToPromptId()}
+                onJumpComplete={() => setJumpToPromptId(null)}
+                onLoadOlder={() => void loadOlder()}
+                onRevert={(p) => void revert(p)}
+                onFork={(p) => void forkFromPrompt(p)}
+                onResend={(p) => void resendPrompt(p)}
+                onRetry={(p) => void retryPrompt(p)}
+                onTruncate={(p) => void truncateFromPrompt(p)}
+              />
+            </Show>
           </Show>
 
           {/* Inline queue: pending messages line up at the bottom of the
@@ -1786,7 +1800,10 @@ export default function ChatPane() {
               border line just split the composer in two. The slight
               `pt-0` keeps icons hugging the textarea without leaving
               an awkward gap. */}
-                <div class="flex items-center gap-1 px-2 pt-0 pb-1.5">
+                <div
+                  class="flex items-center gap-1 px-2 pt-0 pb-1.5"
+                  data-testid="chat-composer-actions"
+                >
                   <button
                     type="button"
                     class="ag-btn ag-btn-ghost ag-btn-icon"
@@ -1902,39 +1919,31 @@ export default function ChatPane() {
                     </button>
                   </Show>
 
-                  <Show
-                    when={isStreaming()}
-                    fallback={
+                  <div class="ml-auto flex items-center gap-1.5">
+                    <Show when={isStreaming()}>
                       <button
-                        type="submit"
-                        class="ag-btn ag-btn-primary ml-auto !py-1 !px-2.5 text-[12px]"
-                        disabled={!activeId() || (!input().trim() && uploads().length === 0)}
-                        // Always "Send" while idle. The send handler routes
-                        // idle messages to the dispatch path and busy ones
-                        // to the queue path automatically. The queue is
-                        // manual-only: parked messages wait until the user
-                        // clicks "Send next". We swap to a Stop button
-                        // (below) while the agent is mid-turn.
-                        title="Send to the agent"
-                        data-testid="chat-send"
+                        type="button"
+                        class="ag-btn ag-btn-danger !py-1 !px-2.5 text-[12px]"
+                        onClick={() => void stopChat()}
+                        title="Stop the current agent turn"
+                        data-testid="chat-stop"
                       >
-                        Send
-                        <span class="ag-kbd !bg-transparent !border-transparent text-[var(--ag-accent-fg)] opacity-80 ml-1">
-                          ⏎
-                        </span>
+                        ✕ Stop
                       </button>
-                    }
-                  >
+                    </Show>
                     <button
-                      type="button"
-                      class="ag-btn ag-btn-danger ml-auto !py-1 !px-2.5 text-[12px]"
-                      onClick={() => void stopChat()}
-                      title="Stop the agent. The chat keeps its history; you can send the next message right after."
-                      data-testid="chat-stop"
+                      type="submit"
+                      class="ag-btn ag-btn-primary !py-1 !px-2.5 text-[12px]"
+                      disabled={!activeId() || (!input().trim() && uploads().length === 0)}
+                      title="Send now, or add to the queue if the agent is working"
+                      data-testid="chat-send"
                     >
-                      ✕ Stop
+                      Send
+                      <span class="ag-kbd !bg-transparent !border-transparent text-[var(--ag-accent-fg)] opacity-80 ml-1">
+                        ⏎
+                      </span>
                     </button>
-                  </Show>
+                  </div>
                 </div>
               </div>
             </form>
@@ -1979,6 +1988,8 @@ function VirtualizedTimeline(props: {
   liveThinking: Record<string, string>;
   atStart: boolean;
   loadingOlder: boolean;
+  jumpToPromptId: string | null;
+  onJumpComplete: () => void;
   onLoadOlder: () => void;
   onRevert: (p: Prompt) => void;
   onFork: (p: Prompt) => void;
@@ -2053,6 +2064,20 @@ function VirtualizedTimeline(props: {
   type VKey = string | number | bigint;
   type VItem = { index: number; key: VKey; start: number; end: number; size: number };
   const viCache = new Map<VKey, VItem>();
+  createEffect(() => {
+    const id = props.jumpToPromptId;
+    if (!id) return;
+    const index = props.prompts.findIndex((prompt) => prompt.id === id);
+    markProgrammatic(400);
+    userAtBottom = false;
+    userScrollTop = 0;
+    if (index >= 0) virtualizer.scrollToIndex(index, { align: "start" });
+    queueMicrotask(() => {
+      if (scrollRef) userScrollTop = scrollRef.scrollTop;
+    });
+    props.onJumpComplete();
+  });
+
   const virtualItems = createMemo(() => {
     // Track the source count and the virtualizer total size so this memo
     // re-runs whenever the virtual window is recomputed.
@@ -2124,6 +2149,13 @@ function VirtualizedTimeline(props: {
     if (len === 0) return;
     markProgrammatic(400);
     virtualizer.scrollToIndex(len - 1, { align: "end" });
+    // The flow layout includes the sticky virtualization indicator,
+    // which is outside the virtualizer's total size. Align to the real
+    // DOM bottom as well or every follow lands ~34px short.
+    scrollRef.scrollTop = scrollRef.scrollHeight;
+    requestAnimationFrame(() => {
+      if (scrollRef) scrollRef.scrollTop = scrollRef.scrollHeight;
+    });
   }
 
   /** Programmatic-scroll guard. Chrome reports scroll events caused by
@@ -2182,7 +2214,13 @@ function VirtualizedTimeline(props: {
       // Tail growth in an already-mounted chat: open the enforcement window
       // *before* the DOM mutates so the browser's layout-induced scroll is not
       // recorded as a user gesture. The observers below will enforce the rule.
+      const followTail = userScrollTop === null || userAtBottom;
       contentChangedUntil = Date.now() + 300;
+      if (followTail) {
+        userScrollTop = null;
+        userAtBottom = true;
+        queueMicrotask(() => scrollToBottom());
+      }
     }
     prevLength = len;
     prevFirstId = firstId;
@@ -2249,11 +2287,20 @@ function VirtualizedTimeline(props: {
       const delta = Math.abs(h - lastContentHeight);
       if (h === lastContentHeight) return;
       lastContentHeight = h;
-      // Scrolled up reading history: record the height so a later
-      // at-bottom return computes a sane delta, but never touch the
-      // scroll or schedule the enforce loop — the per-fire
-      // scrollTop writes were the flicker while streaming.
-      if (userScrollTop !== null && !userAtBottom) return;
+      // While reading history, restore only during the short new-prompt
+      // window. Streaming mutations outside that window stay hands-off,
+      // preventing the old per-token flicker while countering virtualizer
+      // measurement adjustments caused by a newly appended turn.
+      if (userScrollTop !== null && !userAtBottom) {
+        if (Date.now() < contentChangedUntil) {
+          markProgrammatic();
+          const readingTop = userScrollTop;
+          requestAnimationFrame(() => {
+            if (scrollRef) scrollRef.scrollTop = readingTop;
+          });
+        }
+        return;
+      }
       wheelActive = false;
       if (wheelTimeout) clearTimeout(wheelTimeout);
       // Initial-mount / chat-switch settling: rows are still measuring,

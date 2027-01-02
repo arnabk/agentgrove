@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { BASE, createChat, ensureProject, seedBackend } from "./helpers";
+import { BASE, createChat, ensureProject, getChat, seedBackend } from "./helpers";
 
 /**
  * Guards the lazy shell split: the desktop shell is now a code-split
@@ -33,13 +33,17 @@ test.describe("desktop shell", () => {
     await expect(page.getByTestId("mobile-tab-bar")).toHaveCount(0);
   });
 
-  test("clicking another chat tab after a full reload switches to it", async ({ page }) => {
+  test("switching to another open tab after a full reload works", async ({ page }) => {
     // Regression: the initial URL->store effect tracked selectedChatId(),
     // so after any page load every tab click re-applied the loaded
     // ?chat= and snapped back to that chat.
     const projectId = await ensureProject();
     const a = await createChat(projectId);
     const b = await createChat(projectId);
+    const [aTitle, bTitle] = await Promise.all([
+      getChat(a).then((chat) => chat.title),
+      getChat(b).then((chat) => chat.title),
+    ]);
     const base = `${BASE.replace(/\/$/, "")}/p/${projectId}`;
     // Open both so each has a tab, ending on A.
     await page.goto(`${base}?chat=${b}`, { waitUntil: "domcontentloaded" });
@@ -47,12 +51,16 @@ test.describe("desktop shell", () => {
     // Let the debounced layout save persist B's tab before navigating.
     await page.waitForTimeout(2_000);
     await page.goto(`${base}?chat=${a}`, { waitUntil: "domcontentloaded" });
-    await expect(page.getByTestId(`tab-${b}`)).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByTestId(`tab-${a}`)).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByTestId(`tab-${b}`)).toHaveCount(0);
 
-    await page.getByTestId(`tab-${b}`).click();
-    await expect(page).toHaveURL(new RegExp(`chat=${b}`));
-    await page.getByTestId(`tab-${a}`).click();
-    await expect(page).toHaveURL(new RegExp(`chat=${a}`));
+    async function switchTo(title: string, chatId: string) {
+      await page.getByTestId("all-tabs-select").getByRole("button").click();
+      await page.getByRole("option").filter({ hasText: title }).click();
+      await expect(page).toHaveURL(new RegExp(`chat=${chatId}`));
+    }
+    await switchTo(bTitle, b);
+    await switchTo(aTitle, a);
   });
 
   test("keeps its 1024px width floor", async ({ page }) => {

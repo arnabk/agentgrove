@@ -1038,7 +1038,7 @@ export default function LeftRail() {
                                   }}
                                   data-testid={`chat-history-${p.id}`}
                                 >
-                                  <ChatHistoryIcon /> Chat history
+                                  <ChatHistoryIcon /> Chats
                                 </button>
                                 <button
                                   type="button"
@@ -1529,7 +1529,7 @@ export default function LeftRail() {
                                       }}
                                       data-testid={`chat-history-wt-${w.id}`}
                                     >
-                                      <ChatHistoryIcon /> Chat history
+                                      <ChatHistoryIcon /> Chats
                                     </button>
                                     <button
                                       type="button"

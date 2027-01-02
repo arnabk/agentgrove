@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { api, type Prompt } from "@/core/api/client";
+import { api, type Prompt, type QueueState } from "@/core/api/client";
 import {
   MAX_PROMPTS_IN_VIEW,
   applyWsFrame,
@@ -63,11 +63,16 @@ export interface ChatSession {
   send: (body: string) => Promise<boolean>;
   /** Cancel the in-flight turn. */
   stop: () => Promise<void>;
+  /** Messages waiting for manual dispatch. */
+  queue: Accessor<QueueState | null>;
+  /** Dispatch one queued message now. */
+  dispatchQueued: (itemId: string) => Promise<boolean>;
 }
 
 export function createChatSession(opts: ChatSessionOptions): ChatSession {
   const [store, setStore] = createStore<ChatStore>(freshChatStore());
   const [error, setError] = createSignal<string | null>(null);
+  const [queue, setQueue] = createSignal<QueueState | null>(null);
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
 
   const isStreaming = () => {
@@ -221,6 +226,7 @@ export function createChatSession(opts: ChatSessionOptions): ChatSession {
       } else {
         // Queued: the message lives in the queue, not the timeline.
         dropPlaceholder(tempId);
+        await refreshQueue();
       }
       return true;
     } catch (e) {
@@ -261,10 +267,38 @@ export function createChatSession(opts: ChatSessionOptions): ChatSession {
     }
   }
 
+  async function refreshQueue() {
+    const id = opts.chatId();
+    setQueue(null);
+    if (!id) return;
+    try {
+      const next = await api.getQueue(id);
+      if (opts.chatId() === id) setQueue(next);
+    } catch {
+      // Queue chrome is non-critical; the chat error banner stays reserved
+      // for failures that lose or block user input.
+    }
+  }
+
+  async function dispatchQueued(itemId: string): Promise<boolean> {
+    const id = opts.chatId();
+    if (!id) return false;
+    try {
+      await api.dispatchQueueItem(id, itemId);
+      await Promise.all([refreshQueue(), reconcile()]);
+      return true;
+    } catch (e) {
+      fail(e);
+      await refreshQueue();
+      return false;
+    }
+  }
+
   // Reload whenever the active chat changes.
   createEffect(() => {
     void opts.chatId();
     void reload();
+    void refreshQueue();
   });
 
   // Per-chat event stream, with delta batching and auto-reconnect.
@@ -355,11 +389,13 @@ export function createChatSession(opts: ChatSessionOptions): ChatSession {
             }
             if (parsed.queue_dispatched) {
               void reconcile();
+              void refreshQueue();
               opts.onQueueDispatched?.();
               return;
             }
             if (parsed.chat_idle) {
               void reconcile();
+              void refreshQueue();
               opts.onChatIdle?.();
               return;
             }
@@ -425,5 +461,7 @@ export function createChatSession(opts: ChatSessionOptions): ChatSession {
     loadOlder,
     send,
     stop,
+    queue,
+    dispatchQueued,
   };
 }

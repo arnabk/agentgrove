@@ -174,8 +174,9 @@ export default function NavDrawer(props: { onClose: () => void }) {
                           </Show>
                           <Show when={!isScopeWorking(p.id, null) && isScopeCompleted(p.id, null)}>
                             <span
-                              class="h-2 w-2 shrink-0 rounded-full bg-accent"
+                              class="h-2 w-2 shrink-0 rounded-full bg-success"
                               title="A chat here finished"
+                              data-testid={`mobile-attention-${p.id}`}
                             />
                           </Show>
                         </button>
@@ -229,6 +230,17 @@ export default function NavDrawer(props: { onClose: () => void }) {
                                       <span
                                         class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent"
                                         title="Agent is working"
+                                      />
+                                    </Show>
+                                    <Show
+                                      when={
+                                        !isScopeWorking(p.id, w.id) && isScopeCompleted(p.id, w.id)
+                                      }
+                                    >
+                                      <span
+                                        class="h-2 w-2 shrink-0 rounded-full bg-success"
+                                        title="A chat here finished"
+                                        data-testid={`mobile-attention-wt-${w.id}`}
                                       />
                                     </Show>
                                   </button>

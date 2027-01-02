@@ -1,24 +1,14 @@
-import {
-  Match,
-  Show,
-  Suspense,
-  Switch,
-  createEffect,
-  createSignal,
-  lazy,
-  onCleanup,
-  onMount,
-} from "solid-js";
+import { Match, Show, Suspense, Switch, createEffect, lazy, onCleanup, onMount } from "solid-js";
 import { api } from "@/core/api/client";
 import { installCrossInstanceSync } from "@/core/lib/crossInstanceSync";
 import { installRouteSync } from "@/core/lib/routeSync";
+import { useActiveChatTracking } from "@/core/chat/useActiveChatTracking";
 import { installViewportScrollGuard } from "@/core/lib/viewportScrollGuard";
 import { switchShell } from "@/core/lib/shellSelect";
 import {
   bootstrap,
   clearScopeCompleted,
   currentWorktreeId,
-  markScopeCompleted,
   selectedChatId,
   setLatestVersion,
   setTheme,
@@ -252,75 +242,24 @@ function SettingsTabBody() {
   );
 }
 
-/**
- * Toast + attention dot when a chat the user isn't watching finishes.
- *
- * Uses server truth (`GET /api/chats/active`) rather than a local busy
- * flag: the mobile shell only mounts one chat at a time, so a local
- * flag would read "finished" the moment the user navigated away from a
- * still-streaming turn.
- *
- * Polls at 10s rather than the desktop's 3s — the phone is usually the
- * secondary device and this runs on cellular.
- */
-const ACTIVE_POLL_MS = 10_000;
-
-function useBackgroundChatNotifications() {
-  const [previous, setPrevious] = createSignal<Set<string>>(new Set());
-  let scopes = new Map<string, { projectId: string; worktreeId: string | null }>();
-  let firstPoll = true;
-
-  onMount(() => {
-    let stopped = false;
-
-    async function poll() {
-      try {
-        const rows = await api.activeChats();
-        const ids = new Set<string>();
-        const next = new Map<string, { projectId: string; worktreeId: string | null }>();
-        for (const r of rows) {
-          ids.add(r.chat_id);
-          next.set(r.chat_id, { projectId: r.project_id, worktreeId: r.worktree_id ?? null });
-        }
-
-        // Skip the first poll: chats already idle at load didn't finish
-        // while the user was watching, so they shouldn't toast.
-        if (!firstPoll) {
-          const viewing = openChatId() ?? selectedChatId();
-          for (const id of previous()) {
-            if (ids.has(id) || id === viewing) continue;
-            const scope = scopes.get(id);
-            if (scope) markScopeCompleted(scope.projectId, scope.worktreeId);
-            pushToast({
-              title: "Response ready",
-              message: "A chat finished in the background.",
-              action: {
-                label: "Go to chat",
-                onClick: () => {
-                  setMobileTab("chats");
-                  setOpenChatId(id);
-                },
-              },
-              timeoutMs: 8000,
-            });
-          }
-        }
-        setPrevious(ids);
-        scopes = next;
-        firstPoll = false;
-      } catch {
-        // Transient failure: keep the last known state.
-      }
-    }
-
-    void poll();
-    const handle = setInterval(() => {
-      if (!stopped) void poll();
-    }, ACTIVE_POLL_MS);
-    onCleanup(() => {
-      stopped = true;
-      clearInterval(handle);
-    });
+/** Mobile presentation for the shared desktop + phone active-chat tracker. */
+export function useBackgroundChatNotifications() {
+  useActiveChatTracking({
+    viewingChatId: () => openChatId() ?? selectedChatId(),
+    onFinished: (id) => {
+      pushToast({
+        title: "Response ready",
+        message: "A chat finished in the background.",
+        action: {
+          label: "Go to chat",
+          onClick: () => {
+            setMobileTab("chats");
+            setOpenChatId(id);
+          },
+        },
+        timeoutMs: 8000,
+      });
+    },
   });
 }
 

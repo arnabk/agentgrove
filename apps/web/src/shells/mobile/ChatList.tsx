@@ -19,6 +19,7 @@ export default function ChatList(props: { onOpen: (chatId: string) => void; onNe
   const [chats, setChats] = createSignal<Chat[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
+  const [showDeleted, setShowDeleted] = createSignal(false);
 
   async function load() {
     const pid = state.selectedProjectId;
@@ -28,10 +29,18 @@ export default function ChatList(props: { onOpen: (chatId: string) => void; onNe
       return;
     }
     const wt = currentWorktreeId();
+    const deleted = showDeleted();
     try {
-      const all = await api.listProjectChats(pid);
-      // Guard against a scope switch landing while this was in flight.
-      if (state.selectedProjectId !== pid || currentWorktreeId() !== wt) return;
+      const all = deleted
+        ? await api.listChatHistory({ projectId: pid })
+        : await api.listProjectChats(pid);
+      // Guard against a scope/mode switch landing while this was in flight.
+      if (
+        state.selectedProjectId !== pid ||
+        currentWorktreeId() !== wt ||
+        showDeleted() !== deleted
+      )
+        return;
       setChats(
         all
           .filter((c) => (c.worktree_id ?? null) === wt)
@@ -48,6 +57,7 @@ export default function ChatList(props: { onOpen: (chatId: string) => void; onNe
   createEffect(() => {
     void state.selectedProjectId;
     void currentWorktreeId();
+    void showDeleted();
     setLoading(true);
     void load();
   });
@@ -62,7 +72,7 @@ export default function ChatList(props: { onOpen: (chatId: string) => void; onNe
   async function remove(c: Chat) {
     const ok = await confirm({
       title: "Delete chat",
-      body: `Delete "${c.title}"? Its history is removed.`,
+      body: `Delete "${c.title}"? You can restore it later from Chats → Deleted.`,
       confirmLabel: "Delete",
       danger: true,
       testId: "confirm-delete-chat-mobile",
@@ -74,6 +84,18 @@ export default function ChatList(props: { onOpen: (chatId: string) => void; onNe
     } catch (e) {
       pushToast({
         title: "Could not delete chat",
+        message: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+
+  async function restore(c: Chat) {
+    try {
+      await api.restoreChat(c.id);
+      setShowDeleted(false);
+    } catch (e) {
+      pushToast({
+        title: "Could not restore chat",
         message: e instanceof Error ? e.message : String(e),
       });
     }
@@ -97,6 +119,29 @@ export default function ChatList(props: { onOpen: (chatId: string) => void; onNe
           </p>
         }
       >
+        <div class="flex shrink-0 gap-2 px-4 pt-3" aria-label="Chat visibility">
+          <button
+            type="button"
+            class="ag-btn ag-btn-sm min-h-11 flex-1"
+            classList={{ "ag-btn-primary": !showDeleted(), "ag-btn-ghost": showDeleted() }}
+            aria-pressed={!showDeleted()}
+            onClick={() => setShowDeleted(false)}
+            data-testid="mobile-chat-active-tab"
+          >
+            Active
+          </button>
+          <button
+            type="button"
+            class="ag-btn ag-btn-sm min-h-11 flex-1"
+            classList={{ "ag-btn-primary": showDeleted(), "ag-btn-ghost": !showDeleted() }}
+            aria-pressed={showDeleted()}
+            onClick={() => setShowDeleted(true)}
+            data-testid="mobile-chat-deleted-tab"
+          >
+            Deleted
+          </button>
+        </div>
+
         <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <Show when={scopeLabel()}>
             <p class="px-4 pb-1 pt-3 text-[11px] uppercase tracking-wider text-fg-subtle">
@@ -115,7 +160,7 @@ export default function ChatList(props: { onOpen: (chatId: string) => void; onNe
               when={chats().length > 0}
               fallback={
                 <p class="px-6 py-10 text-center text-[13px] leading-relaxed text-fg-subtle">
-                  No chats here yet.
+                  {showDeleted() ? "No deleted chats here." : "No chats here yet."}
                 </p>
               }
             >
@@ -126,8 +171,13 @@ export default function ChatList(props: { onOpen: (chatId: string) => void; onNe
                       <button
                         type="button"
                         class="flex min-h-[60px] flex-1 items-center gap-3 px-4 text-left active:bg-bg-2"
-                        onClick={() => props.onOpen(c.id)}
-                        data-testid={`mobile-chat-${c.id}`}
+                        onClick={() => {
+                          if (!showDeleted()) props.onOpen(c.id);
+                        }}
+                        disabled={showDeleted()}
+                        data-testid={
+                          showDeleted() ? `mobile-deleted-chat-${c.id}` : `mobile-chat-${c.id}`
+                        }
                       >
                         <span class="shrink-0 text-fg-subtle">
                           <ChatIcon size={18} />
@@ -145,15 +195,29 @@ export default function ChatList(props: { onOpen: (chatId: string) => void; onNe
                           <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" />
                         </Show>
                       </button>
-                      <button
-                        type="button"
-                        class="ag-btn ag-btn-ghost ag-btn-icon !h-[60px] !w-11 shrink-0 text-fg-subtle"
-                        onClick={() => void remove(c)}
-                        aria-label={`Delete ${c.title}`}
-                        data-testid={`mobile-delete-chat-${c.id}`}
+                      <Show
+                        when={showDeleted()}
+                        fallback={
+                          <button
+                            type="button"
+                            class="ag-btn ag-btn-ghost ag-btn-icon !h-[60px] !w-11 shrink-0 text-fg-subtle"
+                            onClick={() => void remove(c)}
+                            aria-label={`Delete ${c.title}`}
+                            data-testid={`mobile-delete-chat-${c.id}`}
+                          >
+                            <TrashIcon size={16} />
+                          </button>
+                        }
                       >
-                        <TrashIcon size={16} />
-                      </button>
+                        <button
+                          type="button"
+                          class="ag-btn ag-btn-primary ag-btn-sm mr-2 min-h-11 shrink-0"
+                          onClick={() => void restore(c)}
+                          data-testid={`mobile-restore-chat-${c.id}`}
+                        >
+                          Restore
+                        </button>
+                      </Show>
                     </li>
                   )}
                 </For>

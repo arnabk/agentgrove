@@ -1,24 +1,25 @@
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
 import {
   activeTab,
   busyChats,
   closeTab,
   setActiveTab,
+  toggleChatPin,
   renameTab,
   currentScope,
+  isChatCompleted,
   type UnifiedTab,
   state,
 } from "@/core/stores/app";
-import { api } from "@/core/api/client";
 import { confirm } from "@/ui/dialog";
 import { exportChat } from "@/core/lib/exportChat";
 import { pushToast } from "@/ui/Toast";
+import Select from "@/ui/Select";
 
 /**
- * Unified tab strip: flat row of mixed-type tabs (chat, terminal,
- * editor). Each chip shows a type icon + label + close button.
- * The strip replaces the old pane-switcher (Chat/Editor/Terminal/
- * Notes buttons) — pane types are now just tab types.
+ * Active-tab chip + vertical all-tabs switcher. Chat, terminal, and
+ * editor tabs share one switcher; only the active tab needs a chip for
+ * rename/export/close. This avoids a horizontally scrolling tab row.
  *
  * Double-click a tab (or use its rename affordance) to rename it.
  */
@@ -47,9 +48,6 @@ export default function TabStrip() {
       if (!ok) return;
     }
     closeTab(tab.id);
-    if (tab.kind === "chat") {
-      void api.deleteChat(tab.id).catch(() => {});
-    }
   }
 
   async function exportTab(tab: UnifiedTab) {
@@ -148,115 +146,160 @@ export default function TabStrip() {
     }
   }
 
+  function tabStatus(tab: UnifiedTab): "working" | "finished" | undefined {
+    if (tab.kind !== "chat") return undefined;
+    if (busyChats().has(tab.id)) return "working";
+    if (isChatCompleted(tab.id)) return "finished";
+    return undefined;
+  }
+
+  const pinned = (tab: UnifiedTab) => tab.kind === "chat" && !!tab.pinned;
+  const visibleTabs = () => {
+    const visible = tabs().filter(pinned);
+    const current = activeTab();
+    if (current && !visible.some((tab) => tab.id === current.id)) visible.push(current);
+    return visible;
+  };
+
   return (
     <header
-      class="h-10 px-2 flex items-center gap-1 bg-transparent overflow-x-auto shrink-0"
+      class="relative h-10 px-2 flex items-center gap-2 bg-transparent shrink-0"
       data-testid="tab-strip"
     >
-      <For each={tabs()}>
-        {(t) => (
-          <div
-            class="group inline-flex items-center gap-1 rounded-md border border-border bg-bg-2 pl-1.5 pr-0.5 py-0.5 text-[11.5px] cursor-pointer max-w-[200px]"
-            classList={{
-              "!border-accent !bg-accent-soft": t.id === active(),
-              "hover:bg-bg-3": t.id !== active(),
-            }}
-            onClick={() => setActiveTab(t.id)}
-            onDblClick={(e) => {
-              e.stopPropagation();
-              setEditingId(t.id);
-            }}
-            title={`${t.kind}: ${label(t)} — double-click to rename`}
-            data-testid={`tab-${t.id}`}
-            aria-selected={t.id === active()}
-            ref={(el) => {
-              // Bring the active tab into view: opening a file from the tree
-              // appends a tab at the end of the strip, often off-screen.
-              createEffect(() => {
-                if (t.id === active()) el.scrollIntoView({ block: "nearest", inline: "nearest" });
-              });
-            }}
-          >
-            <span class="text-fg-subtle shrink-0">{icon(t.kind)}</span>
-            {/* Pulsing dot when this chat has an in-flight agent turn.
+      <div
+        class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-contain"
+        data-testid="active-tab-slot"
+      >
+        <For each={visibleTabs()}>
+          {(t) => (
+            <div
+              class="group inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-bg-2 pl-1.5 pr-0.5 py-0.5 text-[11.5px] cursor-pointer max-w-[200px]"
+              classList={{
+                "!border-accent !bg-accent-soft": t.id === active(),
+                "hover:bg-bg-3": t.id !== active(),
+              }}
+              onClick={() => setActiveTab(t.id)}
+              onDblClick={(e) => {
+                e.stopPropagation();
+                setEditingId(t.id);
+              }}
+              title={`${t.kind}: ${label(t)} — double-click to rename`}
+              data-testid={`tab-${t.id}`}
+              aria-selected={t.id === active()}
+            >
+              <span class="text-fg-subtle shrink-0">{icon(t.kind)}</span>
+              {/* Pulsing dot when this chat has an in-flight agent turn.
                 Visible even when the tab isn't active so the user sees
                 "something is happening" while viewing a different tab. */}
-            <Show when={t.kind === "chat" && busyChats().has(t.id)}>
-              <span
-                class="w-1.5 h-1.5 rounded-full bg-accent animate-pulse shrink-0"
-                title="Agent is working…"
-                data-testid={`tab-busy-${t.id}`}
-              />
-            </Show>
-            <Show when={editingId() === t.id} fallback={<span class="truncate">{label(t)}</span>}>
-              <input
-                class="bg-transparent border-b border-accent outline-none w-28 text-[11.5px]"
-                value={label(t)}
-                autofocus
-                onClick={(e) => e.stopPropagation()}
-                onBlur={(e) => commitRename(t.id, e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  e.stopPropagation();
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitRename(t.id, e.currentTarget.value);
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    setEditingId(null);
-                  }
-                }}
-                data-testid={`tab-rename-input-${t.id}`}
-              />
-            </Show>
-            <Show when={t.kind === "chat"}>
+              <Show when={t.kind === "chat" && busyChats().has(t.id)}>
+                <span
+                  class="w-1.5 h-1.5 rounded-full bg-accent animate-pulse shrink-0"
+                  title="Agent is working…"
+                  data-testid={`tab-busy-${t.id}`}
+                />
+              </Show>
+              <Show when={editingId() === t.id} fallback={<span class="truncate">{label(t)}</span>}>
+                <input
+                  class="bg-transparent border-b border-accent outline-none w-28 text-[11.5px]"
+                  value={label(t)}
+                  autofocus
+                  onClick={(e) => e.stopPropagation()}
+                  onBlur={(e) => commitRename(t.id, e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      commitRename(t.id, e.currentTarget.value);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setEditingId(null);
+                    }
+                  }}
+                  data-testid={`tab-rename-input-${t.id}`}
+                />
+              </Show>
+              <Show when={t.kind === "chat"}>
+                <button
+                  type="button"
+                  class="ml-0.5 px-0.5 text-fg-subtle hover:text-accent"
+                  classList={{ "!text-accent": pinned(t), "opacity-60": !pinned(t) }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleChatPin(t.id);
+                  }}
+                  aria-label={`${pinned(t) ? "Unpin" : "Pin"} ${label(t)}`}
+                  title={pinned(t) ? "Unpin chat" : "Pin chat to the top bar"}
+                  data-testid={`tab-pin-${t.id}`}
+                >
+                  📌
+                </button>
+                <button
+                  type="button"
+                  class="ml-0.5 px-0.5 text-fg-subtle hover:text-accent opacity-0 group-hover:opacity-100"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void exportTab(t);
+                  }}
+                  aria-label={`Export ${label(t)}`}
+                  title="Export chat as Markdown"
+                  data-testid={`tab-export-${t.id}`}
+                >
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <path d="M7 10l5 5 5-5" />
+                    <path d="M12 15V3" />
+                  </svg>
+                </button>
+              </Show>
               <button
                 type="button"
-                class="ml-0.5 px-0.5 text-fg-subtle hover:text-accent opacity-0 group-hover:opacity-100"
+                class="ml-0.5 px-0.5 text-fg-subtle hover:text-danger opacity-0 group-hover:opacity-100"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void exportTab(t);
+                  void close(t);
                 }}
-                aria-label={`Export ${label(t)}`}
-                title="Export chat as Markdown"
-                data-testid={`tab-export-${t.id}`}
+                aria-label={`Close ${label(t)}`}
+                data-testid={`tab-close-${t.id}`}
               >
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <path d="M7 10l5 5 5-5" />
-                  <path d="M12 15V3" />
-                </svg>
+                ✕
               </button>
-            </Show>
-            <button
-              type="button"
-              class="ml-0.5 px-0.5 text-fg-subtle hover:text-danger opacity-0 group-hover:opacity-100"
-              onClick={(e) => {
-                e.stopPropagation();
-                void close(t);
-              }}
-              aria-label={`Close ${label(t)}`}
-              data-testid={`tab-close-${t.id}`}
-            >
-              ✕
-            </button>
-          </div>
-        )}
-      </For>
+            </div>
+          )}
+        </For>
 
-      <Show when={tabs().length === 0 && state.selectedProjectId}>
-        <span class="text-[11px] text-fg-subtle ml-2">
-          Use the left rail to open a chat, terminal, or file
-        </span>
+        <Show when={tabs().length === 0 && state.selectedProjectId}>
+          <span class="text-[11px] text-fg-subtle ml-2">
+            Use the left rail to open a chat, terminal, or file
+          </span>
+        </Show>
+      </div>
+
+      <Show when={tabs().length > 1}>
+        <div class="w-32 shrink-0 [&_.ag-select-trigger]:!h-7 [&_.ag-select-trigger]:!px-2 [&_.ag-select-trigger]:!py-0 [&_.ag-select-trigger]:!text-[11.5px]">
+          <Select
+            value=""
+            options={tabs().map((t) => ({
+              value: t.id,
+              label: label(t),
+              hint: pinned(t) ? "pinned" : t.kind,
+              status: tabStatus(t),
+            }))}
+            onChange={setActiveTab}
+            placeholder={`All tabs (${tabs().length})`}
+            ariaLabel="All open tabs"
+            testId="all-tabs-select"
+          />
+        </div>
       </Show>
     </header>
   );

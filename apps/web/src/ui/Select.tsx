@@ -4,6 +4,7 @@ export interface SelectOption {
   value: string;
   label: string;
   hint?: string;
+  status?: "working" | "finished" | undefined;
 }
 
 interface SelectProps {
@@ -217,7 +218,20 @@ export default function Select(props: SelectProps) {
                   onMouseEnter={() => setActiveIdx(i())}
                   onClick={() => pick(opt.value)}
                 >
-                  <span class="truncate">{opt.label}</span>
+                  <span class="flex min-w-0 items-center gap-2">
+                    <Show when={opt.status}>
+                      <span
+                        class="h-2 w-2 shrink-0 rounded-full"
+                        classList={{
+                          "animate-pulse bg-accent": opt.status === "working",
+                          "bg-success": opt.status === "finished",
+                        }}
+                        title={opt.status === "working" ? "Agent is working" : "Chat finished"}
+                        data-testid={`select-option-${opt.status}-${opt.value}`}
+                      />
+                    </Show>
+                    <span class="truncate">{opt.label}</span>
+                  </span>
                   {/* Always render the hint cell (empty when absent) so the
                       grid keeps three columns and the hint + check line up
                       across every row. */}

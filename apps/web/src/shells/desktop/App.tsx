@@ -25,6 +25,7 @@ import { installCrossInstanceSync } from "@/core/lib/crossInstanceSync";
 import { declareMemorySource, estimateJsonBytes, recordMemoryUsage } from "@/core/lib/memory";
 import { startMemoryMonitor } from "@/core/lib/memMonitor";
 import { countVisits, extractVisits } from "@/core/lib/celestial";
+import { useActiveChatTracking } from "@/core/chat/useActiveChatTracking";
 
 declareMemorySource("rail.projects", "Project + worktree state");
 import ChatPane from "@/shells/desktop/panes/ChatPane";
@@ -47,15 +48,12 @@ import {
   galaxyMapOpen,
   isSidebarOpen,
   latestVersion,
-  markScopeCompleted,
   clearScopeCompleted,
-  requestDriftRefresh,
   routeError,
   scheduleGlobalLayoutWrite,
   selectedChatId,
   setActiveChat,
   goToChat,
-  setActiveWork,
   setGalaxyHistory,
   setGalaxyMapOpen,
   setLatestVersion,
@@ -238,107 +236,25 @@ export default function App() {
     onCleanup(dispose);
   });
 
-  // Poll the set of chats with an in-flight agent turn (server truth)
-  // and project it into `activeWork` so the left rail can show a
-  // "working" indicator on each busy project/worktree row — even for
-  // background chats the user isn't currently viewing. Cheap GET; 3s
-  // cadence is responsive enough without being chatty.
-  //
-  // This same poll also drives the "Response ready" notification.
-  // Using server truth here (vs. the FE-local `busyChats` set) is
-  // essential: `busyChats` is only maintained for the *mounted*
-  // ChatPane, so switching scope/chat unmounts a still-running chat
-  // and removes it from the set — which a busy→idle watcher would
-  // misread as "finished" and fire a false toast while the agent is
-  // still streaming. The BE's active set only drops a chat when its
-  // turn genuinely ends, so a finish is a real finish.
-  let prevActiveChatIds = new Set<string>();
-  // chatId -> owning scope, captured from the active-chats poll so the
-  // background-finish toast can navigate to the chat's real scope (it
-  // may live in a different project/worktree than the one on screen).
-  let activeChatScopes = new Map<string, { projectId: string; worktreeId: string | null }>();
-  let firstActivePoll = true;
-  onMount(() => {
-    let stopped = false;
-    const poll = async () => {
-      try {
-        const rows = await api.activeChats();
-        const scopeKeys = new Set<string>();
-        const chatIds = new Set<string>();
-        const scopes = new Map<string, { projectId: string; worktreeId: string | null }>();
-        for (const r of rows) {
-          chatIds.add(r.chat_id);
-          scopes.set(r.chat_id, {
-            projectId: r.project_id,
-            worktreeId: r.worktree_id ?? null,
-          });
-          // Exact scope key: `pid::wid` for a worktree chat, or the bare
-          // `pid` for a project-root chat. We deliberately do NOT add a
-          // bare `pid` for worktree rows — the parent project folder must
-          // only indicate its OWN root activity, not work happening inside
-          // a child worktree (each worktree row shows its own dot).
-          scopeKeys.add(r.worktree_id ? `${r.project_id}::${r.worktree_id}` : r.project_id);
-        }
-        setActiveWork(scopeKeys);
-
-        // Fire a notification for any chat that WAS running on the
-        // previous poll but isn't anymore — a genuine turn completion.
-        // Skip the first poll so chats already idle at load don't toast,
-        // and skip the currently-viewed chat (the user can see it).
-        if (!firstActivePoll) {
-          const active = selectedChatId();
-          for (const id of prevActiveChatIds) {
-            if (chatIds.has(id)) continue; // still running — not finished
-            // A turn just finished in this chat. Refresh that worktree's
-            // PR/drift chips right away so a PR opened during the turn
-            // appears (and a merge done in it clears) within seconds
-            // instead of waiting for the slow drift poll. Done even for
-            // the currently-viewed chat — that's the worktree the user is
-            // most likely looking at after asking the agent to open a PR.
-            const scope = activeChatScopes.get(id);
-            if (scope?.worktreeId) requestDriftRefresh(scope.worktreeId);
-            // The toast + attention dot are for chats the user ISN'T
-            // currently looking at, so skip the active one here.
-            if (id === active) continue;
-            const tab = findChatTab(id);
-            // Scope captured while the chat was still active (this poll's
-            // rows no longer include it). Needed so "Go to chat" can
-            // switch to the chat's own project/worktree.
-            // Light a steady attention dot on the finished chat's scope
-            // in the left rail so the user knows where to return, even
-            // after the toast auto-dismisses. No-op if it's the focused
-            // scope (markScopeCompleted guards that).
-            if (scope) markScopeCompleted(scope.projectId, scope.worktreeId);
-            playNotificationSound();
-            pushToast({
-              title: "Response ready",
-              message: tab ? `${tab.title} has finished.` : "A background chat has finished.",
-              action: {
-                label: "→ Go to chat",
-                onClick: () => {
-                  if (scope) goToChat(scope.projectId, scope.worktreeId, id);
-                  else setActiveChat(id);
-                },
-              },
-              timeoutMs: 8000,
-            });
-          }
-        }
-        prevActiveChatIds = chatIds;
-        activeChatScopes = scopes;
-        firstActivePoll = false;
-      } catch {
-        // Transient failure: leave the last known state in place.
-      }
-    };
-    void poll();
-    const t = setInterval(() => {
-      if (!stopped) void poll();
-    }, 3000);
-    onCleanup(() => {
-      stopped = true;
-      clearInterval(t);
-    });
+  // One tracker owns working/finished state for desktop and phone.
+  useActiveChatTracking({
+    viewingChatId: selectedChatId,
+    onFinished: (id, scope) => {
+      const tab = findChatTab(id);
+      playNotificationSound();
+      pushToast({
+        title: "Response ready",
+        message: tab ? `${tab.title} has finished.` : "A background chat has finished.",
+        action: {
+          label: "→ Go to chat",
+          onClick: () => {
+            if (scope) goToChat(scope.projectId, scope.worktreeId, id);
+            else setActiveChat(id);
+          },
+        },
+        timeoutMs: 8000,
+      });
+    },
   });
 
   createEffect(() => {
@@ -460,7 +376,7 @@ export default function App() {
                       </span>
                     </Show>
                   </div>
-                  <div class="flex-1 min-w-0 overflow-hidden">
+                  <div class="flex-1 min-w-0 overflow-visible">
                     <TabStrip />
                   </div>
                   <div class="flex items-center gap-2 px-3 shrink-0">

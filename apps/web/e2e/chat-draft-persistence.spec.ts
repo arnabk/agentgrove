@@ -21,6 +21,7 @@ import {
   BE_URL,
   bootstrapWithChat,
   clearComposer,
+  getChat,
   readComposer,
   submitComposer,
   typeIntoComposer,
@@ -32,7 +33,7 @@ import {
 // to single-thread.
 test.describe.serial("chat composer draft persistence", () => {
   test("draft survives pane switch", async ({ page }) => {
-    await bootstrapWithChat(page);
+    const chatId = await bootstrapWithChat(page);
     // Tests share the dev DB + may reuse the same chat tab; clear
     // any leftover draft from a prior test before we assert on a
     // fresh value.
@@ -48,8 +49,9 @@ test.describe.serial("chat composer draft persistence", () => {
     await page.waitForTimeout(500);
     // Click back to the original chat tab (it's the first tab
     // in the strip — data-testid="tab-<chatId>").
-    const chatTab = page.locator('[data-testid^="tab-"]').first();
-    await chatTab.click();
+    const chatTitle = (await getChat(chatId)).title;
+    await page.getByTestId("all-tabs-select").getByRole("button").click();
+    await page.getByRole("option").filter({ hasText: chatTitle }).click();
     await expect(page.locator('[data-testid="chat-input"]:visible')).toBeVisible();
 
     await expect.poll(() => readComposer(page), { timeout: 5_000 }).toBe("scratch note in flight");
@@ -90,7 +92,7 @@ test.describe.serial("chat composer draft persistence", () => {
   });
 
   test("successful submit clears the draft", async ({ page }) => {
-    await bootstrapWithChat(page);
+    const chatId = await bootstrapWithChat(page);
     await clearComposer(page);
     await typeIntoComposer(page, "one-shot send");
     await submitComposer(page);
@@ -107,8 +109,9 @@ test.describe.serial("chat composer draft persistence", () => {
     await page.waitForTimeout(200);
     await page.locator('[data-testid^="new-terminal-"]').first().click();
     await page.waitForTimeout(500);
-    const chatTab = page.locator('[data-testid^="tab-"]').first();
-    await chatTab.click();
+    const chatTitle = (await getChat(chatId)).title;
+    await page.getByTestId("all-tabs-select").getByRole("button").click();
+    await page.getByRole("option").filter({ hasText: chatTitle }).click();
     await expect.poll(() => readComposer(page)).toBe("after send");
     await clearComposer(page);
   });

@@ -38,6 +38,92 @@ async fn create_then_list_chats_for_project() {
 }
 
 #[tokio::test]
+async fn summary_list_omits_prompts() {
+    let h = BeHarness::start().await;
+    let pid = make_project(&h).await;
+    let created = h
+        .post(&format!("/api/projects/{pid}/chats"))
+        .json(&json!({"title":"first","provider":"fake","model":"echo"}))
+        .send()
+        .await
+        .unwrap();
+    let chat: Value = created.json().await.unwrap();
+    let cid = chat["id"].as_str().unwrap();
+    let prompt = h
+        .post(&format!("/api/chats/{cid}/prompts"))
+        .json(&json!({"content":"hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prompt.status(), 200);
+
+    let full: Value = h
+        .get(&format!("/api/projects/{pid}/chats"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(full[0]["prompts"].as_array().unwrap().len(), 1);
+
+    let summary: Value = h
+        .get(&format!("/api/projects/{pid}/chats?summary=true"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(summary[0]["prompts"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn restored_chat_rehydrates_persisted_prompts() {
+    let h = BeHarness::start().await;
+    let pid = make_project(&h).await;
+    let created = h
+        .post(&format!("/api/projects/{pid}/chats"))
+        .json(&json!({"title":"restorable","provider":"fake","model":"echo"}))
+        .send()
+        .await
+        .unwrap();
+    let chat: Value = created.json().await.unwrap();
+    let cid = chat["id"].as_str().unwrap();
+    let prompt = h
+        .post(&format!("/api/chats/{cid}/prompts"))
+        .json(&json!({"content":"survives delete and restore"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prompt.status(), 200);
+
+    let deleted = h.delete(&format!("/api/chats/{cid}")).send().await.unwrap();
+    assert_eq!(deleted.status(), 204);
+    let restored = h
+        .post(&format!("/api/chats/{cid}/restore"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(restored.status(), 200);
+    let restored_body: Value = restored.json().await.unwrap();
+    assert_eq!(
+        restored_body["prompts"][0]["content"],
+        "survives delete and restore"
+    );
+
+    let view: Value = h
+        .get(&format!("/api/chats/{cid}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(view["prompts"][0]["content"], "survives delete and restore");
+}
+
+#[tokio::test]
 async fn no_cap_allows_more_than_five_chats_per_project() {
     let h = BeHarness::start().await;
     let pid = make_project(&h).await;

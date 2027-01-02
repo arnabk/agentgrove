@@ -10,6 +10,14 @@ async function sendViaApi(chatId: string, content: string) {
   if (!res.ok) throw new Error(`sendViaApi failed: ${res.status}`);
 }
 
+async function enableAuto(chatId: string) {
+  await fetch(`${BE_URL}/api/chats/${chatId}/queue/mode`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "auto" }),
+  });
+}
+
 async function getTimelineScroll(page: Page) {
   return await page.evaluate(() => {
     const elements = Array.from(
@@ -62,6 +70,7 @@ async function scrollUp(page: Page, amount = 800) {
 test.describe("chat scroll behavior", () => {
   test("keeps bottom when at bottom, preserves position when scrolled up", async ({ page }) => {
     const chatId = await bootstrapWithChat(page);
+    await enableAuto(chatId);
     await clearComposer(page);
 
     // Send enough tall messages to make the timeline scrollable.
@@ -87,15 +96,12 @@ test.describe("chat scroll behavior", () => {
       )
       .toBeGreaterThan(100);
 
-    console.log("after load", await getTimelineScroll(page));
-
     // Initial load should be at the bottom.
     await expect.poll(async () => await isAtBottom(page)).toBe(true);
 
     // Scroll up away from the bottom.
     await scrollUp(page, 1200);
     await page.waitForTimeout(300);
-    console.log("after scroll up", await getTimelineScroll(page));
     await expect.poll(async () => await isAtBottom(page)).toBe(false);
     const scrollBefore = await getTimelineScroll(page);
 
@@ -132,6 +138,7 @@ test.describe("chat scroll behavior", () => {
 
   test("stays at the bottom when sending via the UI composer", async ({ page }) => {
     const chatId = await bootstrapWithChat(page);
+    await enableAuto(chatId);
     await clearComposer(page);
 
     for (let i = 0; i < 30; i++) {

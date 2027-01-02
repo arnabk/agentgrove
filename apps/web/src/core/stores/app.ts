@@ -54,7 +54,7 @@ export interface TerminalTab {
  *  carries the minimal state the tab strip needs to render its
  *  chip (icon + label) + the content pane needs to mount. */
 export type UnifiedTab =
-  | { kind: "chat"; id: string; title: string; draft?: string }
+  | { kind: "chat"; id: string; title: string; draft?: string; pinned?: boolean }
   | { kind: "terminal"; id: string; cwd: string; label: string }
   | { kind: "editor"; id: string; path: string; label: string }
   | { kind: "db"; id: string; label: string };
@@ -65,6 +65,7 @@ export interface ChatTab {
   id: string;
   title: string;
   draft?: string;
+  pinned?: boolean;
 }
 
 /** Workspace scope: unified tab state. Owned by a scope key
@@ -162,10 +163,8 @@ export const [unreadTeamChat, setUnreadTeamChat] = createSignal(false);
  *  "new release available" badge in Settings and elsewhere. */
 export const [latestVersion, setLatestVersion] = createSignal<VersionInfo | null>(null);
 
-/** Chat ids that currently have an in-flight agent turn. ChatPane
- *  maintains this from its per-chat store; the TabStrip reads it to
- *  show a pulsing activity indicator on busy chat tabs so the user
- *  can see "something is happening" even when viewing a different tab. */
+/** Chat ids with an in-flight agent turn, maintained from server truth by
+ *  useActiveChatTracking. Read by chat chips and the all-tabs switcher. */
 export const [busyChats, setBusyChats] = createSignal<Set<string>>(new Set());
 
 /** Scopes that currently have at least one chat with an in-flight
@@ -238,6 +237,26 @@ export function clearScopeCompleted(projectId: string, worktreeId: string | null
 /** Does the given scope have an unseen finished chat? */
 export function isScopeCompleted(projectId: string, worktreeId: string | null): boolean {
   return completedScopes().has(makeKey(projectId, worktreeId));
+}
+
+/** Per-chat unread-finished state used by the all-tabs switcher. Chat keys
+ *  share the persisted set with scope keys but never affect scope checks. */
+const chatCompletedKey = (chatId: string) => `chat::${chatId}`;
+export function markChatCompleted(chatId: string) {
+  const key = chatCompletedKey(chatId);
+  const current = completedScopes();
+  if (!current.has(key)) setCompletedScopes(new Set(current).add(key));
+}
+export function clearChatCompleted(chatId: string) {
+  const key = chatCompletedKey(chatId);
+  const current = completedScopes();
+  if (!current.has(key)) return;
+  const next = new Set(current);
+  next.delete(key);
+  setCompletedScopes(next);
+}
+export function isChatCompleted(chatId: string): boolean {
+  return completedScopes().has(chatCompletedKey(chatId));
 }
 
 /** Event-driven PR/drift refresh bus.
@@ -368,6 +387,7 @@ export function activeTabKind(): UnifiedTab["kind"] | null {
 /** Add a tab to the current scope. Activates it. Returns ok/reason
  *  for consistency with the old API shape. */
 export function addTab(tab: UnifiedTab): { ok: boolean; reason?: string } {
+  clearChatCompleted(tab.id);
   const key = currentScopeKey();
   if (!key) return { ok: false, reason: "no project selected" };
   ensureScope(key);
@@ -413,9 +433,29 @@ export function closeTab(tabId: string): boolean {
 
 /** Switch focus to an existing tab. */
 export function setActiveTab(tabId: string) {
+  clearChatCompleted(tabId);
   const key = currentScopeKey();
   if (!key) return;
   setState("byScope", key, "activeTab", tabId);
+  scheduleScopeLayoutWrite(key);
+}
+
+/** Pin/unpin a chat chip without changing the server chat. Persisted in
+ *  the same scope layout as tab order and active selection. */
+export function toggleChatPin(chatId: string) {
+  const key = currentScopeKey();
+  if (!key) return;
+  const scope = state.byScope[key];
+  if (!scope?.tabs.some((tab) => tab.kind === "chat" && tab.id === chatId)) return;
+  setState(
+    "byScope",
+    key,
+    "tabs",
+    produce((tabs) => {
+      const tab = tabs.find((item) => item.kind === "chat" && item.id === chatId);
+      if (tab?.kind === "chat") tab.pinned = !tab.pinned;
+    }),
+  );
   scheduleScopeLayoutWrite(key);
 }
 
@@ -563,6 +603,7 @@ export function setScopeChats(chats: ChatTab[], forKey?: string) {
             id: c.id,
             title: c.title,
             ...(c.draft ? { draft: c.draft } : {}),
+            ...(c.pinned ? { pinned: true } : {}),
           });
         }
       }

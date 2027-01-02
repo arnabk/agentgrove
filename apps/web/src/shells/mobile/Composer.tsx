@@ -131,32 +131,32 @@ export default function Composer(props: {
             if (isFinal) composer?.insertAtCursor(t);
           }}
         />
+      </div>
 
-        <Show
-          when={props.streaming}
-          fallback={
-            <button
-              type="button"
-              class="ag-btn ag-btn-primary ag-btn-icon !h-11 !w-11 shrink-0 rounded-full"
-              disabled={!canSend()}
-              onClick={submit}
-              aria-label="Send message"
-              data-testid="mobile-send"
-            >
-              <SendIcon size={19} />
-            </button>
-          }
-        >
+      <div class="mt-1.5 flex items-center justify-end gap-2" data-testid="mobile-composer-actions">
+        <Show when={props.streaming}>
           <button
             type="button"
-            class="ag-btn ag-btn-ghost ag-btn-icon !h-11 !w-11 shrink-0 rounded-full text-danger"
+            class="ag-btn ag-btn-ghost !h-11 shrink-0 rounded-full !px-4 text-danger"
             onClick={props.onStop}
             aria-label="Stop the agent"
             data-testid="mobile-stop"
           >
             <StopIcon size={17} />
+            <span>Stop</span>
           </button>
         </Show>
+        <button
+          type="button"
+          class="ag-btn ag-btn-primary !h-11 shrink-0 rounded-full !px-4"
+          disabled={!canSend()}
+          onClick={submit}
+          aria-label="Send message"
+          data-testid="mobile-send"
+        >
+          <SendIcon size={18} />
+          <span>Send</span>
+        </button>
       </div>
     </div>
   );

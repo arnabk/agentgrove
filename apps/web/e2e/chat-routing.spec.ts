@@ -26,13 +26,18 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   bootstrapWithChat,
+  BASE,
   BE_URL,
+  createChat,
+  ensureProject,
+  seedBackend,
   getQueue,
   getChat,
   REPO_ROOT,
   clearComposer,
   send,
 } from "./helpers";
+import { seedBusyComposer } from "./busy-composer";
 
 /** Rapid-fire N messages with a tiny gap so the input signal
  *  updates before the next submit. The gap stays << the BE
@@ -91,6 +96,42 @@ test.describe("chat send routing", () => {
     const promptContents = chat.prompts.map((p: { content: string }) => p.content.trim());
     expect(promptContents).toContain("scenario-one");
     expect((await getQueue(chatId)).items).toHaveLength(0);
+  });
+
+  test("keeps Send next to Stop below the composer while queueing", async ({ page }) => {
+    await seedBackend(page);
+    const projectId = await ensureProject();
+    const chatId = await createChat(projectId);
+    await seedBusyComposer(page, projectId, chatId);
+    await page.goto(`${BASE.replace(/\/$/, "")}/p/${projectId}?chat=${chatId}`, {
+      waitUntil: "domcontentloaded",
+    });
+
+    await expect(page.getByTestId("chat-stop")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("chat-send")).toBeVisible();
+    const input = await page
+      .locator('[data-testid="chat-input"]')
+      .filter({ visible: true })
+      .first()
+      .boundingBox();
+    const actions = await page.getByTestId("chat-composer-actions").boundingBox();
+    expect(actions!.y).toBeGreaterThanOrEqual(input!.y + input!.height - 1);
+
+    await page.locator('[data-testid="chat-input"]').filter({ visible: true }).first().click();
+    await page.keyboard.type("queued while working");
+    await expect(page.getByTestId("chat-send")).toBeEnabled();
+    await page.getByTestId("chat-send").click();
+    await expect
+      .poll(async () => {
+        const queue = await getQueue(chatId);
+        return queue.items.some(
+          (item: { status: string; body: string }) =>
+            item.status === "pending" && item.body === "queued while working",
+        );
+      })
+      .toBe(true);
+    await expect(page.getByTestId("chat-stop")).toBeVisible();
+    await expect(page.getByTestId("chat-send")).toBeVisible();
   });
 
   test("rule 2 + 3: queue non-empty → rapid-fire 5 → all queued (FIFO)", async ({ page }) => {
@@ -190,7 +231,12 @@ test.describe("chat send routing", () => {
       test.skip(true, "FakeProvider missing from BE registry (was the registry tampered with?)");
     }
     const chatId = await makeFakeChat();
-    // Auto mode is default; rapid-fire 4 prompts via the BE
+    await fetch(`${BE_URL}/api/chats/${chatId}/queue/mode`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "auto" }),
+    });
+    // Auto mode is opt-in per chat; rapid-fire 4 prompts via the BE
     // smart-send endpoint (simpler than driving the FE composer
     // for a backend-only mechanism).
     for (let i = 0; i < 4; i++) {

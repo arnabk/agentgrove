@@ -42,10 +42,10 @@ export default function ChatView() {
 
   return (
     <>
-      <Show
-        when={openChatId()}
-        fallback={<ChatList onOpen={open} onNew={() => setCreating(true)} />}
-      >
+      <div class="h-full" classList={{ hidden: openChatId() !== null }}>
+        <ChatList onOpen={open} onNew={() => setCreating(true)} />
+      </div>
+      <Show when={openChatId()}>
         <Suspense fallback={<ChatDetailSkeleton />}>
           <ChatDetail session={session} />
         </Suspense>
