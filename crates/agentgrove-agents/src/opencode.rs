@@ -421,6 +421,8 @@ fn translate(
                 return vec![];
             };
             let prev = last_text_per_part.get(part_id).cloned().unwrap_or_default();
+            let is_new_part = !last_text_per_part.contains_key(part_id);
+            let has_prior_text = !last_text_per_part.is_empty();
             // Append-only stream in practice; if the new text starts
             // with the previous value emit only the delta, else emit
             // the whole new text (defensive against out-of-order or
@@ -434,7 +436,19 @@ fn translate(
             if delta.is_empty() {
                 vec![]
             } else {
-                vec![AgentEvent::Token { text: delta }]
+                // OpenCode emits independent cumulative text parts. Without
+                // a boundary, Markdown joins the final sentence of part A
+                // directly onto the first sentence of part B (`report.Next`).
+                let text = if is_new_part
+                    && has_prior_text
+                    && !delta.starts_with('\n')
+                    && !delta.starts_with('\r')
+                {
+                    format!("\n\n{delta}")
+                } else {
+                    delta
+                };
+                vec![AgentEvent::Token { text }]
             }
         }
         "reasoning" => {
@@ -564,6 +578,31 @@ mod tests {
             translate(&second, &mut sess, &mut parts),
             vec![AgentEvent::Token {
                 text: " world".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn new_text_part_starts_a_new_markdown_paragraph() {
+        let (mut sess, mut parts) = fresh();
+        let first = json!({
+            "type": "text",
+            "part": { "id": "prt_1", "text": "First part." }
+        });
+        let second = json!({
+            "type": "text",
+            "part": { "id": "prt_2", "text": "Second part." }
+        });
+        assert_eq!(
+            translate(&first, &mut sess, &mut parts),
+            vec![AgentEvent::Token {
+                text: "First part.".into()
+            }]
+        );
+        assert_eq!(
+            translate(&second, &mut sess, &mut parts),
+            vec![AgentEvent::Token {
+                text: "\n\nSecond part.".into()
             }]
         );
     }
