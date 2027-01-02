@@ -29,7 +29,7 @@ AgentGrove keeps projects, git worktrees, AI chats, terminals, files, database t
 
 ## See it in action
 
-Screenshots use a demo project with sample data.
+Screenshots use a demo project with sample data and scripted replies.
 
 ### A workspace that keeps the worktrees clear
 
@@ -59,7 +59,7 @@ Connect to Postgres, inspect tables, filter rows, and run SQL next to the code y
 
 ![Team Chat beside an agent conversation and queued message](./docs/assets/notes-team-demo.png)
 
-Use the shared scratchpad for launch checklists and Team Chat for updates on the same instance. Both sync live across open windows.
+Team Chat carries updates between people on the same instance. The Notes tab beside it holds a shared scratchpad, shown in the first screenshot. Both sync live across open windows.
 
 ### Carry the conversation onto your phone
 
@@ -83,7 +83,7 @@ just setup  # once: Rust components, frontend deps, test browser, git hooks
 just dev    # BE + FE hot reload on http://localhost:5173
 ```
 
-On Linux, install the equivalent packages with your distro's package manager. On Windows, use `winget install Rustlang.Rustup OpenJS.NodeJS pnpm.just` or the rustup and pnpm installers. See the [Windows development guide](./docs/guides/windows-dev.md).
+On Linux, install the equivalent packages with your distro's package manager. On Windows, use `winget install Rustlang.Rustup OpenJS.NodeJS pnpm.pnpm Casey.Just` or the rustup and pnpm installers. See the [Windows development guide](./docs/guides/windows-dev.md).
 
 By default, AgentGrove listens only on `127.0.0.1`. To reach it from another device, use `AGENTGROVE_BIND=0.0.0.0 just dev` and enable [Google login](./docs/SECURITY.md#google-login-optional) first.
 
@@ -118,7 +118,7 @@ The app serves on http://localhost:5173 and the backend API on `:4317`. For a fo
 
 - **Your data stays local** — chats, prompts, events, queue, and layout live in `./.data/agentgrove.sqlite`, with snapshot backups.
 - **Loopback first** — there is no network listener beyond localhost unless you opt in.
-- **Encrypted provider secrets** — provider API keys use XChaCha20-Poly1305 at rest.
+- **Encrypted integration tokens** — tokens such as ClickUp's use XChaCha20-Poly1305 at rest. Agent CLIs keep their own sign-in.
 - **Optional access control** — enable Google sign-in and restrict access by domain and/or exact email before exposing the app.
 - **Recovery built in** — restore deleted chats with their persisted prompt history and use `just restore-db <name>` for snapshots.
 
@@ -129,7 +129,7 @@ Read the [security guide](./docs/SECURITY.md) before exposing AgentGrove through
 - **Blank page or no projects after reboot:** the backend is not running; your data is safe. Run `just dev`, `just console`, or install the service, then check `curl -s http://localhost:4317/health`.
 - **The app looks empty after starting the binary directly:** `./target/debug/agentgrove` picks a random port when `AGENTGROVE_PORT` is unset. Start through the just recipes, which pin `:4317`. Your database is still at `./.data/agentgrove.sqlite`, with snapshots under `./.data/backups/`.
 - **Rust build reports Cargo 1.83 / missing edition 2024:** rustup is shadowed on your `PATH`. Put it first with `export PATH="$HOME/.cargo/bin:$PATH"`; the just run recipes already do this.
-- **Service installed on macOS but the app never comes up (repo on an external drive):** launchd cannot open log files on a non-boot volume and fails with `EX_CONFIG` (78). The installer already sends supervisor logs to `~/Library/Logs/agentgrove.service.*.log`; do the same in a hand-written plist.
+- **Service installed on macOS but the app never comes up (repo on an external drive):** launchd cannot open log files on a non-boot volume and fails with `EX_CONFIG` (78). The installer already sends supervisor logs to `~/Library/Logs/agentgrove.service.*.log`; do the same in a hand-written plist. App logs are in `.data/logs/`.
 - **Missing source (`could not find Cargo.toml` or `crates/agentgrove-*`):** the checkout is sparse. Run `git sparse-checkout disable`; it does not touch `./.data` or `node_modules`.
 - **Other startup issues:** see the [local development guide](./docs/guides/local-dev.md) and [running tests](./docs/guides/running-tests.md).
 
@@ -150,7 +150,7 @@ Read the [security guide](./docs/SECURITY.md) before exposing AgentGrove through
 
 ## Contributing
 
-Bug reports and pull requests are welcome. Start with the [contributing guide](./docs/CONTRIBUTING.md), then run the same checks as pull request CI:
+Bug reports and pull requests are welcome. Start with the [contributing guide](./docs/CONTRIBUTING.md), then run the main checks before opening a pull request:
 
 ```sh
 just check

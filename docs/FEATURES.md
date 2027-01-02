@@ -44,7 +44,6 @@ What you can do with AgentGrove today. This is a current-state reference, not a 
 - **PDF viewing** — open PDFs in the existing document pane.
 - **DOCX viewing** — Word documents open read-only, converted to HTML in the browser.
 - **Image viewing** — PNG, JPEG, GIF, WebP, AVIF, BMP, ICO, and SVG open with fit and actual-size controls; SVG responses block scripts and external resources on direct navigation.
-- **File size guard** — very large files are blocked to prevent crashes.
 
 ## Terminal
 
@@ -68,9 +67,9 @@ What you can do with AgentGrove today. This is a current-state reference, not a 
 - **Streaming responses** — real-time token streaming over WebSocket with coalescing and preserved Markdown paragraph boundaries.
 - **Rich-text composer** — Tiptap input with Markdown autoformat, lists, headings, bold text, and code blocks.
 - **Image and file paste** — paste screenshots or drag/drop files; paths are appended to the prompt and previews render under cross-origin isolation.
-- **Voice dictation** — browser Web Speech API transcription, shown only where supported; no server round-trip or keys.
+- **Voice dictation** — browser Web Speech API transcription, shown only where supported; AgentGrove needs no keys and never receives the audio, though your browser may use its own cloud speech service.
 - **Long message truncation** — long user messages and huge assistant replies collapse with show more/less.
-- **Markdown rendering** — assistant output via `marked` + `DOMPurify`, with syntax-highlighted code.
+- **Markdown rendering** — assistant output via `marked`, sanitized with `DOMPurify`.
 - **Thinking blocks** — extended-thinking events rendered as collapsible disclosures.
 - **Tool activity rail** — streamed tool calls and results with icons, names, and command previews.
 - **Live working indicator** — elapsed timer and a note when a model has no live token stream; only the actively running prompt shows "working".
@@ -79,9 +78,8 @@ What you can do with AgentGrove today. This is a current-state reference, not a 
 - **Prompt revert** — ask AI to undo the file changes a specific prompt produced.
 - **Delete from point** — truncate the conversation from any prompt onward.
 - **`/compact`** — summarize the conversation and start a fresh provider session in place across supported providers.
-- **Session resume and recovery** — Claude `--resume`, opencode `--session`, Kimi `--session`, and Codex `exec resume`; stale opencode sessions retry with recent context and show "Retrying with fresh context…".
+- **Session resume and recovery** — Claude `--resume`, opencode `--session`, Kimi `--session`, Codex `exec resume`, and Kiro `--resume-id`; stale opencode sessions retry with recent context and show "Retrying with fresh context…".
 - **Slash commands** — `/` menu with provider commands and user-defined prompt templates.
-- **PR detection** — auto-detect GitHub PR URLs in agent output and show a PR badge.
 - **Auto-approve tools** — global default with per-chat override.
 - **Send and Stop together** — busy sends queue normally while Stop remains reachable below the composer; stopping kills the CLI subprocess cleanly.
 - **Background finish toast and status dots** — shared blue working and green finished tracking across desktop and mobile; "Go to chat" jumps to the correct project/worktree.
@@ -139,6 +137,7 @@ Open the same URL on a phone for a shell built for the smaller screen. The viewp
 - **Visible queued messages** — busy sends appear in a compact queue with 44px+ Send now controls.
 - **Restorable chats** — Active and Deleted views; restore a deleted chat with its persisted prompt history.
 - **Live with desktop** — shared sync and activity tracking, cross-client chat creation, and deep links that open the same scope.
+- **Same login** — mobile uses the same optional sign-in as desktop.
 - **All of Settings** — the same settings tabs rendered full-screen rather than in a dialog.
 - **Desktop-only surfaces** — editor and image/file viewing, terminal, diff, database, ClickUp, galaxy map, and command palette. See [ADR-0009](./adr/0009-mobile-shell-and-frontend-layering.md).
 
@@ -163,7 +162,7 @@ Open the same URL on a phone for a shell built for the smaller screen. The viewp
 - **Built-in themes** — AgentGrove Dark and Light, Solarized Dark, Tokyo Night, and Material Dark.
 - **Custom themes** — create and persist personal color themes, applied live.
 - **Fonts and size** — multiple UI/mono font presets and global size control.
-- **Provider management** — CLI detection status and HTTP provider configuration.
+- **Provider management** — detection status for each installed agent CLI.
 - **Auto-approve toggle** — global default with per-chat override.
 - **Database backups** — list snapshots, restore with confirmation, and snapshot automatically before migrations.
 
@@ -189,10 +188,10 @@ Open the same URL on a phone for a shell built for the smaller screen. The viewp
 
 - **SQLite persistence** — chats, prompts, events, queue, and layout survive backend restarts.
 - **Restorable deletion** — restoring a chat rehydrates its persisted prompts rather than reopening an empty record.
-- **Auto-snapshots** — the database is snapshotted before every migration, with rotation.
+- **Auto-snapshots** — the database is snapshotted before every migration; the last 10 are kept.
 - **Forward-only migrations** — pre-commit and CI guards prevent editing applied migrations.
 - **Restore CLI** — `just restore-db <name>` recovers a snapshot.
-- **Encrypted secrets** — provider API keys are encrypted at rest with XChaCha20-Poly1305.
+- **Encrypted secrets** — integration tokens such as ClickUp's are encrypted at rest with XChaCha20-Poly1305. Agent CLIs keep their own sign-in.
 
 ## Authentication (optional)
 
