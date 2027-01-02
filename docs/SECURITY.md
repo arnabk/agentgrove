@@ -62,19 +62,19 @@ environment; the OS-managed service sources them from the gitignored
 
 Both `CLIENT_ID` and `CLIENT_SECRET` must be present or auth stays off.
 The domain and email allowlists are ANDed (each is skipped when empty),
-so `DOMAINS=theysaid.io` + `EMAILS=arnab@theysaid.io` restricts login to
+so `DOMAINS=example.com` + `EMAILS=admin@example.com` restricts login to
 that single address.
 
 **Google Cloud Console setup** — on the OAuth 2.0 client, add an
 Authorized redirect URI of `<AGENTGROVE_PUBLIC_URL>/api/auth/callback`:
 
 - Local dev: `http://localhost:4317/api/auth/callback`
-- Prod: `https://agentgrove.poc.dev.theysaid.io/api/auth/callback`
+- Prod: `https://agentgrove.example.com/api/auth/callback`
 
 When also served through a tunnel or reverse proxy, keep
 `PUBLIC_URL`/`APP_URL` on localhost and list the public origin in
 `AGENTGROVE_AUTH_EXTRA_ORIGINS` (e.g.
-`https://agentgrove.poc.dev.theysaid.io`). A login started on that host
+`https://agentgrove.example.com`). A login started on that host
 (matched via `X-Forwarded-Host`, else `Host`) calls back to and lands on
 that same origin; any other host falls back to `PUBLIC_URL`/`APP_URL`.
 Only allowlisted origins are honoured, so a spoofed `Host` can't steer

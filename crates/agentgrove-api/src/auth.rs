@@ -564,7 +564,7 @@ mod tests {
     fn csrf_cookie_only_shares_domain_on_localhost() {
         let local = csrf_cookie("s", "http://localhost:4317");
         assert!(local.contains("; Domain=localhost") && !local.contains("Secure"));
-        let tunnel = csrf_cookie("s", "https://agentgrove.poc.dev.theysaid.io");
+        let tunnel = csrf_cookie("s", "https://agentgrove.example.com");
         assert!(!tunnel.contains("Domain=") && tunnel.contains("; Secure"));
     }
 
@@ -577,25 +577,25 @@ mod tests {
 
     #[test]
     fn domain_allowlist_matches_case_insensitively_and_rejects_others() {
-        let c = cfg(&["ranartech.com", "theysaid.io"]);
-        assert!(c.email_allowed("a@ranartech.com"));
-        assert!(c.email_allowed("B@TheySaid.io"));
+        let c = cfg(&["example.com", "example.org"]);
+        assert!(c.email_allowed("a@example.com"));
+        assert!(c.email_allowed("B@Example.org"));
         assert!(!c.email_allowed("evil@gmail.com"));
         assert!(!c.email_allowed("no-at-sign"));
     }
 
     #[test]
     fn email_allowlist_restricts_to_exact_addresses() {
-        // Single-email gate: only arnab@theysaid.io, case-insensitive.
-        let c = cfg2(&["theysaid.io"], &["arnab@theysaid.io"]);
-        assert!(c.email_allowed("arnab@theysaid.io"));
-        assert!(c.email_allowed("Arnab@TheySaid.io"));
+        // Single-email gate: only admin@example.com, case-insensitive.
+        let c = cfg2(&["example.com"], &["admin@example.com"]);
+        assert!(c.email_allowed("admin@example.com"));
+        assert!(c.email_allowed("Admin@Example.com"));
         // Same allowed domain but not the listed address → rejected.
-        assert!(!c.email_allowed("someone@theysaid.io"));
+        assert!(!c.email_allowed("someone@example.com"));
         // Listed email but wrong domain can't happen here; a mismatched
         // domain+email combo still fails the domain gate.
-        let c2 = cfg2(&["theysaid.io"], &["arnab@other.com"]);
-        assert!(!c2.email_allowed("arnab@other.com"));
+        let c2 = cfg2(&["example.com"], &["admin@example.net"]);
+        assert!(!c2.email_allowed("admin@example.net"));
     }
 
     #[test]
@@ -640,21 +640,21 @@ mod tests {
     fn session_cookie_roundtrips() {
         let kr = keyring();
         let s = Session {
-            email: "a@ranartech.com".into(),
+            email: "a@example.com".into(),
             name: "A".into(),
             picture: String::new(),
             exp: now_secs() + 60,
         };
         let packed = seal_with(&kr, &s);
         let back = open_with(&kr, &packed).unwrap();
-        assert_eq!(back.email, "a@ranartech.com");
+        assert_eq!(back.email, "a@example.com");
     }
 
     #[test]
     fn tampered_cookie_is_rejected() {
         let kr = keyring();
         let s = Session {
-            email: "a@ranartech.com".into(),
+            email: "a@example.com".into(),
             name: String::new(),
             picture: String::new(),
             exp: now_secs() + 60,
@@ -669,7 +669,7 @@ mod tests {
     fn expired_cookie_is_rejected() {
         let kr = keyring();
         let s = Session {
-            email: "a@ranartech.com".into(),
+            email: "a@example.com".into(),
             name: String::new(),
             picture: String::new(),
             exp: now_secs() - 1,
